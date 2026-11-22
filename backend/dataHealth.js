@@ -60,8 +60,8 @@ function findGaps(tableDates, indexDates, since) {
  */
 const ACKNOWLEDGED_GAPS = {
   stock_pick_snapshots: {
-    dates: ['2026-07-16', '2026-07-17'],
-    reason: 'Daily recording fired lazily off a page view and set its done-flag before the write landed (it runs on a timer in dailyJobs.js now). A snapshot reconstructed after the fact is not the same evidence, so these two cannot be recovered.',
+    dates: ['2026-07-16', '2026-07-17', '2026-11-19'],
+    reason: '2026-07-16/17: daily recording fired lazily off a page view and set its done-flag before the write landed (it runs on a timer in dailyJobs.js now). 2026-11-19: the snapshot was written only by the laptop\'s timer, and the laptop slept with its lid shut through 2026-11-20 (pmset: Clamshell Sleep; every Supabase request in the maintenance wakes failed with "fetch failed"); when it woke, 11-20 had traded, so the job took 11-20 instead. The snapshot now also runs in the Market Data Sync workflow right after bhavcopy (backend/scripts/snapshotPicks.js). A snapshot reconstructed after the fact is not the same evidence, so none of these can be recovered.',
   },
   volume_gainers: {
     dates: ['2026-11-02'],
