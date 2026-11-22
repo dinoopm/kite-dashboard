@@ -7,7 +7,7 @@ const path = require('path');
 process.env.BACKUP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-'));
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost';
 process.env.SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || 'test-key';
-const { runBackup, backupDue, readManifest, privateRoot, TABLES, PRIVATE } = require('./backup');
+const { runBackup, backupDue, retryOnly, readManifest, privateRoot, TABLES, PRIVATE } = require('./backup');
 const { verifyAll, restorePlan, compare } = require('./verify');
 
 // A fake database: one personal table and one public table.
@@ -121,4 +121,24 @@ test('compare: rows on disk checked against no database rows is a failure, not a
   const r = compare({ mode: 'full', key: ['id'] }, { parts: [{ takenAt: '2026-11-18T23:30:00.000Z' }] }, new Map([['1', {}]]), []);
   assert.equal(r.ok, false);
   assert.match(r.error, /nothing in the database to compare/);
+});
+
+// The night of 2026-11-20: no network, every table failed, and the day was
+// still marked done — so nothing retried until the next night.
+test('a run with any failed table does not count as the day done, so the next tick retries', async () => {
+  const root = path.join(process.env.BACKUP_DIR, 'retry');
+  const failing = async () => { throw new Error('TypeError: fetch failed'); };
+  await runBackup({ fetchRows: failing, now: new Date('2026-11-20T23:39:00Z'), scope: 'public', root, only: ['fii_dii_activity'] });
+  assert.equal(readManifest(root).lastRunDate, undefined);
+  assert.equal(backupDue(new Date('2026-11-21T00:09:00Z'), readManifest(root)), true, 'retried on the next tick');
+  await runBackup({ fetchRows, now: new Date('2026-11-21T00:09:00Z'), scope: 'public', root, only: ['fii_dii_activity'] });
+  assert.equal(readManifest(root).lastRunDate, '2026-11-21');
+  assert.deepEqual(readManifest(root).lastFailed, []);
+});
+
+test('a retry the same day copies only the tables that failed', () => {
+  const m = { lastRunAt: '2026-11-21T00:09:00Z', lastFailed: ['participant_oi'] };
+  assert.deepEqual(retryOnly(m, new Date('2026-11-21T00:39:00Z')), ['participant_oi']);
+  assert.equal(retryOnly(m, new Date('2026-11-22T23:10:00Z')), null, 'a new day copies everything');
+  assert.equal(retryOnly({ lastRunAt: '2026-11-21T00:09:00Z', lastFailed: [] }, new Date('2026-11-21T00:39:00Z')), null);
 });

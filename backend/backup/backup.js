@@ -143,11 +143,17 @@ async function backupTable(spec, entry, { fetchRows, stamp, takenAt = new Date()
   return { e, rows: rows.length, bytes: part.bytes };
 }
 
+// Each page gets 60 s. On 2026-11-20 the Mac was asleep with its lid shut
+// and the backend ran only in brief maintenance wakes; requests neither
+// succeeded nor failed quickly, and one backup run took from 23:39 to 04:22
+// to report 17 failures. A bounded request fails fast, and the run is retried
+// on the next tick instead.
+const PAGE_TIMEOUT_MS = 60_000;
 function defaultFetch(spec, { since }) {
   return fetchAllKeyset(spec.table, spec.cols, spec.key, (q) => {
     let x = spec.filter ? spec.filter(q) : q;
     if (since) x = x.gt('created_at', since);
-    return x;
+    return x.abortSignal(AbortSignal.timeout(PAGE_TIMEOUT_MS));
   });
 }
 
@@ -176,8 +182,12 @@ async function runBackup({ fetchRows = defaultFetch, now = new Date(), only = nu
     writeManifest(manifest, root);
   }
   manifest.lastRunAt = now.toISOString();
-  manifest.lastRunDate = now.toISOString().slice(0, 10);
   manifest.lastFailed = results.filter(r => !r.ok).map(r => r.table);
+  // The day counts as backed up only if every table was copied. The first
+  // version set this unconditionally, so a run in which all 17 tables failed
+  // (no network) marked the day done and nothing retried until the next night.
+  // A failed table's cursor never advanced, so retrying cannot duplicate rows.
+  if (!manifest.lastFailed.length) manifest.lastRunDate = now.toISOString().slice(0, 10);
   writeManifest(manifest, root);
   const failed = results.filter(r => !r.ok);
   return { ranAt: now.toISOString(), tables: results.length, rows: results.reduce((s, r) => s + (r.rows || 0), 0), bytes: results.reduce((s, r) => s + (r.bytes || 0), 0), failed };
@@ -192,4 +202,15 @@ function backupDue(now = new Date(), manifest = readManifest(ROOT)) {
   return now.getUTCHours() >= 23 || !last || last < yesterday;
 }
 
-module.exports = { runBackup, backupTable, backupDue, readManifest, privateRoot, TABLES, PRIVATE, ROOT, writePart };
+/**
+ * What a run should copy: everything, or — if today's run already happened and
+ * some tables failed — only those. Without this a persistent failure (a table
+ * dropped, a permission change) would re-copy every full table on every
+ * 30-minute retry.
+ */
+function retryOnly(manifest, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  return manifest?.lastFailed?.length && manifest.lastRunAt?.slice(0, 10) === today ? manifest.lastFailed : null;
+}
+
+module.exports = { runBackup, backupTable, backupDue, retryOnly, readManifest, privateRoot, TABLES, PRIVATE, ROOT, writePart };

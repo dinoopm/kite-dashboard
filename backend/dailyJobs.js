@@ -401,9 +401,10 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
       if (me?.appUserId) {
         const b = require('./backup/backup');
         const root = b.privateRoot(me.appUserId);
-        if (!force && !b.backupDue(new Date(), b.readManifest(root))) out.backup = { skipped: 'not due' };
+        const m = b.readManifest(root);
+        if (!force && !b.backupDue(new Date(), m)) out.backup = { skipped: 'not due' };
         else {
-          const r = await b.runBackup({ scope: 'private', root });
+          const r = await b.runBackup({ scope: 'private', root, only: b.retryOnly(m) });
           out.backup = r.failed.length ? { error: `${r.failed.length} table(s) failed: ${r.failed.map(f => `${f.table} (${f.error})`).join('; ')}` } : { saved: r.rows };
         }
       }
@@ -456,9 +457,10 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   // Once a UTC day after 23:00, decided by the backup's own manifest.
   try {
     const b = require('./backup/backup');
-    if (!force && !b.backupDue()) out.backup = { skipped: 'not due' };
+    const m = b.readManifest();
+    if (!force && !b.backupDue(new Date(), m)) out.backup = { skipped: 'not due' };
     else {
-      const r = await b.runBackup({ scope: 'public' });
+      const r = await b.runBackup({ scope: 'public', only: b.retryOnly(m) });
       out.backup = r.failed.length ? { error: `${r.failed.length} table(s) failed: ${r.failed.map(f => `${f.table} (${f.error})`).join('; ')}` } : { saved: r.rows };
       console.log(`[daily] backup: ${r.rows} rows, ${(r.bytes / 1e6).toFixed(1)} MB${r.failed.length ? `, ${r.failed.length} table(s) failed` : ''}`);
     }
