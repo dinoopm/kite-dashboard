@@ -45,6 +45,11 @@ const SCORECARDS = {
   'scorecard-us-picks': 'US picks scorecard',
   'scorecard-rrg': 'RRG rotation scorecard',
   'scorecard-data-health': 'Feed health check',
+  // Not a scorecard — it scores nothing — but it fails the same way: the
+  // dashboard strip that reads it renders nothing at all when it breaks, so
+  // the page looks right and the answer is just missing. That is exactly what
+  // this group exists to catch.
+  'market-calendar': 'NSE trading calendar',
 };
 
 const ago = (iso, now) => {

@@ -33,9 +33,12 @@ function MarketCalendarStrip() {
         if (!j?.error) setCal(j);
       } catch (err) {
         if (err.name === 'AbortError') return;
-        // Stay silent on a transport failure: the feed health banner already
-        // reports a backend that is down, and a second red strip saying the
-        // same thing trains people to ignore both.
+        // Render nothing rather than a second red strip: a backend that is
+        // down already shows in the app-wide status banner, and two alarms for
+        // one fault train people to ignore both. This is only quiet on the
+        // page — the route reports every failure through noteOutcome
+        // ('market-calendar'), so a calendar that cannot be read surfaces on
+        // /status instead of vanishing with the strip.
       }
     })();
     return () => controller.abort();

@@ -5491,9 +5491,20 @@ app.get('/api/market-calendar', async (req, res) => {
     }
     const data = await getMarketCalendar({ today });
     marketCalendarCache = { data, ts: Date.now(), date: today };
+    // Reported because the strip hides itself when this route fails, so the
+    // page looks perfectly normal with the answer simply absent — the same
+    // quiet failure the scorecard badges have. A missing nse_holidays table
+    // (migration not yet run) shows up here rather than nowhere.
+    noteOutcome('market-calendar', {
+      ok: true,
+      detail: data.open === null
+        ? `no published holidays for ${today.slice(0, 4)} — status unknown`
+        : `${data.open ? 'open' : `closed (${data.reason})`}, ${data.count} holidays stored`,
+    });
     res.json(data);
   } catch (err) {
     console.error('[market-calendar]', err.message);
+    noteOutcome('market-calendar', { ok: false, error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
