@@ -86,6 +86,19 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: node backend/scraper/fifty_two_week_high_low.js
 
+      # Not daily data: NSE publishes the holiday calendar a year at a time, so
+      # this upsert is a no-op almost every run. That is the point — a calendar
+      # nobody refreshes expires without anyone noticing, and checking costs one
+      # request. A failure here is survivable: nseHolidays.js reports "unknown"
+      # for any year the table does not cover rather than assuming the market
+      # trades, so the dashboard goes quiet instead of guessing.
+      - name: Run NSE Holiday Calendar Scraper
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: node backend/scraper/nse_holidays.js
+
       - name: Run Bhavcopy Scraper
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:

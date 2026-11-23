@@ -5468,6 +5468,36 @@ app.get('/api/stock-picks/backtest', async (req, res) => {
   }
 });
 
+// ─── NSE trading calendar ────────────────────────────────────────────────────
+// Is the market open today, and when does it next shut. Forward-looking only:
+// every backward-looking calendar question is answered better by the index's
+// own printed sessions (see dataHealth.js), which is evidence rather than a
+// published list. Cached for an hour — the exchange calendar changes a few
+// times a year, and the date rolling over in IST is the only thing that can
+// change the answer within a day.
+const { getMarketCalendar } = require('./nseHolidays');
+let marketCalendarCache = null; // { data, ts, date }
+const MARKET_CALENDAR_TTL = 60 * 60 * 1000;
+app.get('/api/market-calendar', async (req, res) => {
+  try {
+    const { istDateString } = require('./nseHolidays');
+    const today = istDateString();
+    // Keyed on the IST date as well as age, so the answer cannot survive
+    // midnight in Mumbai and report yesterday's status as today's.
+    if (!req.query.force && marketCalendarCache
+      && marketCalendarCache.date === today
+      && Date.now() - marketCalendarCache.ts < MARKET_CALENDAR_TTL) {
+      return res.json({ ...marketCalendarCache.data, cached: true });
+    }
+    const data = await getMarketCalendar({ today });
+    marketCalendarCache = { data, ts: Date.now(), date: today };
+    res.json(data);
+  } catch (err) {
+    console.error('[market-calendar]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Feed ingest health — which price tables are stale or missing sessions the
 // index traded. Cheap and read-only; cached briefly so a UI banner can poll it.
 const { checkDataHealth } = require('./dataHealth');

@@ -7,6 +7,7 @@ import MacroWidget from '../components/MacroWidget'
 import RiskRegimePanel from '../components/RiskRegimePanel'
 import EyeIcon from '../components/EyeIcon'
 import TradingDayStrip from '../components/TradingDayStrip'
+import MarketCalendarStrip from '../components/MarketCalendarStrip'
 import useTradingDayHistory from '../hooks/useTradingDayHistory'
 
 function Dashboard() {
@@ -229,6 +230,9 @@ function Dashboard() {
           </div>
         </div>
       </header>
+
+      {/* Is the market even open today — and if not, why, and when next */}
+      <MarketCalendarStrip />
 
       {/* Portfolio X-Ray banner — only when a holding scores ≥3 (multiple warnings stacked) */}
       {xraySummary && (
