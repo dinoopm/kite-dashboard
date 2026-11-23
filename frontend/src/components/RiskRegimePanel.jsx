@@ -1,12 +1,19 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import SignalScore from './SignalScore'
-import { sinceText, changesIn, cellTitle, fmtDay } from '../lib/regimeHistory'
+import { sinceText, changesIn, cellTitle, fmtDay, readAtText } from '../lib/regimeHistory'
 
 // Risk-On / Risk-Off gauge (/api/risk-regime): are stocks or bonds winning
 // the money right now? Three deterministic signals — 10Y yield direction,
-// stocks-vs-Treasuries, junk-vs-quality credit — into one verdict, refreshed
-// daily. Answers "is money moving into bonds?" at a glance.
+// stocks-vs-Treasuries, junk-vs-quality credit — into one verdict. Answers
+// "is money moving into bonds?" at a glance.
+//
+// The word moves during the US session (on 23 Nov it flipped four times), so
+// the panel re-reads every minute while the market is open and says when its
+// read was taken. It used to fetch once per page load against a 6-hour server
+// cache, and showed a read 1½ hours old as "today's live read".
+const OPEN_POLL_MS = 60 * 1000
+const CLOSED_POLL_MS = 15 * 60 * 1000
 const TONE = {
   good: { color: '#34d399', border: 'rgba(52,211,153,0.45)', bg: 'rgba(52,211,153,0.06)' },
   neutral: { color: 'var(--text-secondary)', border: 'var(--border)', bg: 'transparent' },
@@ -69,15 +76,21 @@ export default function RiskRegimePanel() {
 
   useEffect(() => {
     let on = true
-    fetch('/api/risk-regime')
+    let timer = null
+    const load = () => fetch('/api/risk-regime')
       .then(r => (r.ok ? r.json() : null))
-      .then(j => { if (on && j && !j.error) setD(j) })
-      .catch(() => { })
-    return () => { on = false }
+      .then(j => { if (on && j && !j.error) setD(j); return j })
+      .catch(() => null)
+      // Only a read that says the market is closed waits long; a failed one
+      // retries in a minute.
+      .then(j => { if (on) timer = setTimeout(load, j?.marketOpen === false ? CLOSED_POLL_MS : OPEN_POLL_MS) })
+    load()
+    return () => { on = false; clearTimeout(timer) }
   }, [])
 
   if (!d) return null
   const t = TONE[d.verdict.tone] || TONE.neutral
+  const readAt = readAtText(d.asOf, d.marketOpen)
 
   return (
     <div className="glass-panel" style={{ padding: '1.1rem 1.3rem', marginBottom: '1.5rem', borderLeft: `3px solid ${t.color}`, background: t.bg }}>
@@ -88,6 +101,7 @@ export default function RiskRegimePanel() {
           color: t.color, border: `1px solid ${t.border}`, borderRadius: '5px', padding: '0.1rem 0.5rem',
         }}>{d.verdict.label}</span>
         <span style={{ fontSize: '0.85rem', color: 'var(--text-primary)' }}>{d.verdict.text}</span>
+        {readAt && <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{readAt}</span>}
         {d.validation && <SignalScore signal="risk_regime" market="US" entry={d.validation} style={{ marginLeft: 'auto' }} />}
       </div>
 

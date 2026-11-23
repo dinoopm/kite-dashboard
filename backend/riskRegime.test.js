@@ -21,7 +21,31 @@ test('the note reads the same above and below the old threshold', () => {
   assert.equal(strip(indiaNoteFor(4.5)), strip(indiaNoteFor(5.14)));
 });
 
-const { scoreRegime, regimeHistory, regimeRuns, sinceFor, sessionComplete, RULES, RULE_VERSION } = require('./riskRegime');
+const { scoreRegime, roundKeepingSide, regimeHistory, regimeRuns, sinceFor, sessionComplete, usSessionOpen, readStillFresh, READ_MAX_AGE_MS, RULES, RULE_VERSION } = require('./riskRegime');
+
+// 23 Nov 2026: credit gap ≈ −0.52 scored −1 and made the verdict RISK-OFF, but
+// the panel printed "−0.5pp" — on the ±0.5 line, which reads as tied.
+test('roundKeepingSide: a displayed reading never lands on the other side of its band', () => {
+  assert.equal(roundKeepingSide(-0.52, 0.5, 1), -0.52);
+  assert.equal(roundKeepingSide(-0.502, 0.5, 1), -0.502);
+  assert.equal(roundKeepingSide(-4.8, 2, 1), -4.8, 'far from the line: usual precision');
+  assert.equal(roundKeepingSide(-0.47, 0.5, 1), -0.47, 'inside the band: never printed as the line itself');
+  assert.equal(roundKeepingSide(-0.4999, 0.5, 1), -0.4999);
+  assert.equal(roundKeepingSide(-0.5, 0.5, 1), -0.5, 'exactly on the line: shown as the line');
+  assert.equal(roundKeepingSide(0.083, 0.08, 2), 0.083);
+  assert.equal(roundKeepingSide(null, 0.5, 1), null);
+  // Every value from −3 to +3 in 0.001 steps, against each band.
+  const bands = [[RULES.yieldBandPp, 2], [RULES.stocksBondsBandPp, 1], [RULES.creditBandPp, 1]];
+  const side = (v, b) => (v > b ? 1 : v < -b ? -1 : 0);
+  for (const [b, d] of bands) {
+    for (let i = -3000; i <= 3000; i++) {
+      const v = i / 1000;
+      const shown = roundKeepingSide(v, b, d);
+      assert.equal(side(shown, b), side(v, b), `${v} vs ±${b}`);
+      if (Math.abs(v) !== b) assert.notEqual(Math.abs(shown), b, `${v} printed as the line ±${b}`);
+    }
+  }
+});
 
 test('scoreRegime: each gauge is −1/0/+1 against its band, and two agreeing gauges decide', () => {
   // The 12 Nov 2026 read: yield −0.09pp and stocks-vs-bonds −2.67pp past their
@@ -93,6 +117,33 @@ test('sessionComplete waits for the close in New York, not UTC', () => {
   assert.equal(sessionComplete('2026-11-13', new Date('2026-11-13T20:00:00Z')), false); // 15:00 EST
   assert.equal(sessionComplete('2026-11-13', new Date('2026-11-13T21:20:00Z')), true);  // 16:20 EST
   assert.equal(sessionComplete('2026-11-12', new Date('2026-11-13T14:00:00Z')), true);
+});
+
+// November is EST, so New York is UTC−5. 2026-11-23 is a Monday.
+test('usSessionOpen: weekdays 09:30–16:15 in New York', () => {
+  assert.equal(usSessionOpen(new Date('2026-11-23T14:29:00Z')), false); // 09:29
+  assert.equal(usSessionOpen(new Date('2026-11-23T14:30:00Z')), true);  // 09:30
+  assert.equal(usSessionOpen(new Date('2026-11-23T21:14:00Z')), true);  // 16:14
+  assert.equal(usSessionOpen(new Date('2026-11-23T21:15:00Z')), false); // 16:15
+  assert.equal(usSessionOpen(new Date('2026-11-21T15:00:00Z')), false); // Saturday 10:00
+});
+
+// 23 Nov: a 21:25 IST RISK-OFF read was still on the panel at about 22:57,
+// after the market had turned NEUTRAL — the route held reads for 6 hours.
+test('readStillFresh: a minute while the market trades, never across the open or close', () => {
+  const t = (iso) => new Date(iso).getTime();
+  const at1555 = t('2026-11-23T15:55:00Z'); // 21:25 IST, market open
+  assert.equal(readStillFresh(at1555, new Date('2026-11-23T15:55:50Z')), true);
+  assert.equal(readStillFresh(at1555, new Date('2026-11-23T15:56:10Z')), false);
+  assert.equal(readStillFresh(at1555, new Date('2026-11-23T17:27:00Z')), false, 'the 22:57 IST screenshot');
+  // A pre-market read does not carry into the session, nor an intraday one past the close.
+  assert.equal(readStillFresh(t('2026-11-23T14:29:30Z'), new Date('2026-11-23T14:30:10Z')), false);
+  assert.equal(readStillFresh(t('2026-11-23T21:14:30Z'), new Date('2026-11-23T21:15:10Z')), false);
+  // Closed: half an hour.
+  assert.equal(readStillFresh(t('2026-11-21T10:00:00Z'), new Date('2026-11-21T10:29:00Z')), true);
+  assert.equal(readStillFresh(t('2026-11-21T10:00:00Z'), new Date('2026-11-21T10:31:00Z')), false);
+  assert.equal(readStillFresh(0, new Date()), false);
+  assert.equal(READ_MAX_AGE_MS.open, 60_000);
 });
 
 describe('regimeRuns / sinceFor', () => {

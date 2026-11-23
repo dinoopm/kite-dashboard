@@ -24,6 +24,21 @@ export function sinceText(since, historyLength) {
   return `${since.label} since ${fmtDay(since.since)}${prev ? ` — ${before}` : '.'}`
 }
 
+/**
+ * When the panel's read was taken, so "live" can be checked rather than
+ * trusted: "Read 22:57 · US market open, updates every minute". The panel once
+ * showed a read 1½ hours old with nothing to say so. `timeZone` defaults to
+ * the viewer's.
+ */
+export function readAtText(asOf, marketOpen, { now = new Date(), timeZone } = {}) {
+  const at = new Date(asOf)
+  if (!asOf || Number.isNaN(at.getTime())) return null
+  const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone })
+  const dayOf = (d) => d.toLocaleDateString('en-CA', { timeZone })
+  const day = dayOf(at) === dayOf(now) ? '' : `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone })}, `
+  return `Read ${day}${time} · ${marketOpen ? 'US market open, updates every minute' : 'US market closed'}`
+}
+
 /** How many times the word changed across the strip — its twitchiness, shown, not hidden. */
 export function changesIn(history) {
   let n = 0

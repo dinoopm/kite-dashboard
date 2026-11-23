@@ -5964,15 +5964,22 @@ app.get('/api/news/:symbol', async (req, res) => {
 
 // Risk-On / Risk-Off regime: is money flowing into bonds or stocks? Three
 // deterministic gauges over Yahoo daily closes — see backend/riskRegime.js.
-const { riskRegime } = require('./riskRegime');
+// A read is served for at most a minute while the US market trades, and never
+// across the open or close (riskRegime.readStillFresh) — it used to be held
+// for 6 hours under a panel that says "today's live read".
+const { riskRegime, readStillFresh } = require('./riskRegime');
 let riskRegimeCache = { data: null, ts: 0 };
+let riskRegimeInFlight = null;
 app.get('/api/risk-regime', async (req, res) => {
-  if (riskRegimeCache.data && Date.now() - riskRegimeCache.ts < 6 * 60 * 60 * 1000) {
+  if (riskRegimeCache.data && readStillFresh(riskRegimeCache.ts)) {
     return res.json({ ...riskRegimeCache.data, cached: true });
   }
   try {
-    const data = await riskRegime();
-    riskRegimeCache = { data, ts: Date.now() };
+    // Requests that arrive while a read is being taken share it, rather than
+    // each sending five more Yahoo requests.
+    riskRegimeInFlight = riskRegimeInFlight || riskRegime().finally(() => { riskRegimeInFlight = null; });
+    const data = await riskRegimeInFlight;
+    riskRegimeCache = { data, ts: Date.parse(data.asOf) || Date.now() };
     res.json(data);
   } catch (err) {
     res.status(502).json({ error: err.message });

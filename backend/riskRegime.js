@@ -63,6 +63,26 @@ const M = RULES.windowSessions;
 
 const band = (v, b) => (v > b ? 1 : v < -b ? -1 : 0);
 
+/**
+ * Round a gauge reading for display without moving it across its band line.
+ * On 2026-11-23 the credit gap was about −0.52 against a ±0.5 band: it scored
+ * −1 and made the verdict RISK-OFF, while the panel showed "−0.5pp" — a number
+ * that reads as sitting on the line, i.e. tied. An hour later it was −0.47,
+ * inside the band, and showed the same "−0.5pp". Keep `decimals` normally and
+ * add more while the rounded figure would land on the other side of the line
+ * from the value the score was taken from, or exactly on a line the value is
+ * not on — so a reader can always tell which side it is. Pure.
+ */
+function roundKeepingSide(v, b, decimals) {
+  if (v == null || !isFinite(v)) return null;
+  for (let d = decimals; d <= 4; d++) {
+    const shown = +v.toFixed(d);
+    const onLine = Math.abs(shown) === b && Math.abs(v) !== b;
+    if (band(shown, b) === band(v, b) && !onLine) return shown;
+  }
+  return +v.toFixed(4);
+}
+
 /** The rule itself: three one-month readings → three scores and a label. Pure. */
 function scoreRegime({ yield1mo, spyTlt1mo, hygLqd1mo }, rules = RULES) {
   const scores = {
@@ -91,10 +111,40 @@ const VERDICT_TEXT = {
 
 const etParts = (now) => {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short',
   }).formatToParts(now).map(x => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, minutes: +p.hour * 60 + +p.minute };
+  return { date: `${p.year}-${p.month}-${p.day}`, minutes: +p.hour * 60 + +p.minute, weekday: p.weekday };
 };
+
+/**
+ * Is the US cash session trading — weekdays 09:30 to 16:15 ET (16:15, as in
+ * sessionComplete, so the closing print is in)? A market holiday counts as
+ * open: that costs a few extra fetches, never a stale read. Pure.
+ */
+function usSessionOpen(now = new Date()) {
+  const et = etParts(now);
+  if (et.weekday === 'Sat' || et.weekday === 'Sun') return false;
+  return et.minutes >= 9 * 60 + 30 && et.minutes < 16 * 60 + 15;
+}
+
+// How long one read may be served before it is taken again. The route used to
+// hold it for 6 hours under a panel that says "today's live read": on
+// 2026-11-23 a screenshot taken at about 22:57 IST showed RISK-OFF from a
+// 21:25 read, while the market had been NEUTRAL since 22:40. While the market
+// trades, a read is at most a minute old. Closed, only the CNBC 10Y moves.
+const READ_MAX_AGE_MS = { open: 60 * 1000, closed: 30 * 60 * 1000 };
+
+/**
+ * May a read taken at `takenAt` still be served at `now`? Never across the
+ * open or the close — a pre-market read must not stand in for the session,
+ * nor an intraday one for the settled close. Pure.
+ */
+function readStillFresh(takenAt, now = new Date()) {
+  if (!takenAt) return false;
+  const open = usSessionOpen(now);
+  if (usSessionOpen(new Date(+takenAt)) !== open) return false;
+  return +now - +takenAt < (open ? READ_MAX_AGE_MS.open : READ_MAX_AGE_MS.closed);
+}
 
 /**
  * Has this US session closed? Yahoo serves today's bar while it is still
@@ -213,32 +263,36 @@ async function riskRegime({ now = new Date() } = {}) {
   const hygLqd1mo = (ret(hyg, M) ?? 0) - (ret(lqd, M) ?? 0);
 
   const { scores, score, label } = scoreRegime({ yield1mo, spyTlt1mo, hygLqd1mo });
+  // Displayed readings never contradict their own score (see roundKeepingSide).
+  const ys = roundKeepingSide(yield1mo, RULES.yieldBandPp, 2);
+  const sb = roundKeepingSide(spyTlt1mo, RULES.stocksBondsBandPp, 1);
+  const cr = roundKeepingSide(hygLqd1mo, RULES.creditBandPp, 1);
   const gauges = [
     {
       id: 'yield',
       label: 'US 10Y Treasury yield',
       value: `${r2(yieldNow)}%`,
-      raw: r2(yield1mo),
+      raw: ys,
       score: scores.yield,
-      detail: scores.yield > 0 ? `rising (+${r2(yield1mo)}pp in a month) — money leaving bonds`
-        : scores.yield < 0 ? `falling (${r2(yield1mo)}pp in a month) — money moving into bonds`
-        : `flat (${yield1mo >= 0 ? '+' : ''}${r2(yield1mo)}pp) — no clear bond bid`,
+      detail: scores.yield > 0 ? `rising (+${ys}pp in a month) — money leaving bonds`
+        : scores.yield < 0 ? `falling (${ys}pp in a month) — money moving into bonds`
+        : `flat (${yield1mo >= 0 ? '+' : ''}${ys}pp) — no clear bond bid`,
     },
     {
       id: 'stocks-vs-bonds',
       label: 'Stocks vs long Treasuries (1mo)',
-      value: `${spyTlt1mo >= 0 ? '+' : ''}${r1(spyTlt1mo)}pp`,
-      raw: r1(spyTlt1mo),
+      value: `${spyTlt1mo >= 0 ? '+' : ''}${sb}pp`,
+      raw: sb,
       score: scores.stocksBonds,
-      detail: scores.stocksBonds > 0 ? `S&P beating Treasuries by ${r1(spyTlt1mo)}pp — money in risk`
-        : scores.stocksBonds < 0 ? `Treasuries beating the S&P by ${r1(-spyTlt1mo)}pp — money in safety`
+      detail: scores.stocksBonds > 0 ? `S&P beating Treasuries by ${sb}pp — money in risk`
+        : scores.stocksBonds < 0 ? `Treasuries beating the S&P by ${-sb}pp — money in safety`
         : `S&P and Treasuries roughly tied — no rotation`,
     },
     {
       id: 'credit',
       label: 'Junk vs investment-grade credit (1mo)',
-      value: `${hygLqd1mo >= 0 ? '+' : ''}${r1(hygLqd1mo)}pp`,
-      raw: r1(hygLqd1mo),
+      value: `${hygLqd1mo >= 0 ? '+' : ''}${cr}pp`,
+      raw: cr,
       score: scores.credit,
       detail: scores.credit > 0 ? `junk bonds winning — risk appetite is on`
         : scores.credit < 0 ? `safe bonds winning — flight to quality`
@@ -261,9 +315,9 @@ async function riskRegime({ now = new Date() } = {}) {
     settled: history.length ? history[history.length - 1] : null,
     sessionDate, sessionComplete: sessionDate ? sessionComplete(sessionDate, now) : false,
     rules: RULES, ruleVersion: RULE_VERSION, validation: validationEntry(),
-    asOf: now.toISOString(),
+    asOf: now.toISOString(), marketOpen: usSessionOpen(now),
     source: `${live ? 'CNBC live 10Y' : 'Yahoo ^TNX'} + Yahoo daily closes — TLT, SPY, HYG, LQD`,
   };
 }
 
-module.exports = { riskRegime, indiaNoteFor, scoreRegime, regimeHistory, regimeRuns, sinceFor, sessionComplete, RULES, RULE_VERSION };
+module.exports = { riskRegime, indiaNoteFor, scoreRegime, roundKeepingSide, regimeHistory, regimeRuns, sinceFor, sessionComplete, usSessionOpen, readStillFresh, READ_MAX_AGE_MS, RULES, RULE_VERSION };

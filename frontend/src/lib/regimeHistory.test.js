@@ -1,6 +1,20 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { sinceText, changesIn, cellTitle } from './regimeHistory.js'
+import { sinceText, changesIn, cellTitle, readAtText } from './regimeHistory.js'
+
+describe('readAtText', () => {
+  const IST = { timeZone: 'Asia/Kolkata', now: new Date('2026-11-23T17:30:00Z') }
+  test('today: the time and whether the market can still move it', () => {
+    assert.equal(readAtText('2026-11-23T15:55:00Z', true, IST), 'Read 21:25 · US market open, updates every minute')
+  })
+  test('another day: names the day too', () => {
+    assert.equal(readAtText('2026-11-20T21:40:00Z', false, IST), 'Read 21 Nov, 03:10 · US market closed')
+  })
+  test('no time, no line', () => {
+    assert.equal(readAtText(null, true, IST), null)
+    assert.equal(readAtText('nonsense', true, IST), null)
+  })
+})
 
 describe('sinceText', () => {
   test('names the start and what came before', () => {
