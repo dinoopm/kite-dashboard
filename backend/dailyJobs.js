@@ -258,7 +258,7 @@ function jobSummary(v) {
   if (!v || typeof v !== 'object') return null;
   if (v.skipped) return `skipped: ${v.skipped}`;
   const bits = [];
-  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate']) {
+  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred']) {
     if (v[k] != null) bits.push(`${k} ${v[k]}`);
   }
   return bits.join(', ') || 'ran';
@@ -405,7 +405,7 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
         if (!force && !b.backupDue(new Date(), m)) out.backup = { skipped: 'not due' };
         else {
           const r = await b.runBackup({ scope: 'private', root, only: b.retryOnly(m) });
-          out.backup = r.failed.length ? { error: `${r.failed.length} table(s) failed: ${r.failed.map(f => `${f.table} (${f.error})`).join('; ')}` } : { saved: r.rows };
+          out.backup = b.backupOutcome(r);
         }
       }
     } catch (err) {
@@ -461,7 +461,7 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
     if (!force && !b.backupDue(new Date(), m)) out.backup = { skipped: 'not due' };
     else {
       const r = await b.runBackup({ scope: 'public', only: b.retryOnly(m) });
-      out.backup = r.failed.length ? { error: `${r.failed.length} table(s) failed: ${r.failed.map(f => `${f.table} (${f.error})`).join('; ')}` } : { saved: r.rows };
+      out.backup = b.backupOutcome(r);
       console.log(`[daily] backup: ${r.rows} rows, ${(r.bytes / 1e6).toFixed(1)} MB${r.failed.length ? `, ${r.failed.length} table(s) failed` : ''}`);
     }
   } catch (err) {

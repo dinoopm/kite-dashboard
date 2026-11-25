@@ -121,8 +121,19 @@ function evaluate(inputs, now = Date.now()) {
     if (!m?.lastRunAt) { checks.push({ ...base, state: 'unknown', summary: bk.never }); continue; }
     const ageH = (now - Date.parse(m.lastRunAt)) / 3600e3;
     const rows = Object.values(m.tables || {}).reduce((s, t) => s + (t.parts || []).reduce((a, p) => a + (t.mode === 'full' ? 0 : p.rows), 0) + (t.mode === 'full' ? (t.parts?.at(-1)?.rows || 0) : 0), 0);
-    if (m.lastFailed?.length) checks.push({ ...base, state: 'fail', summary: `Last run ${ago(m.lastRunAt, now)}: ${m.lastFailed.length} table(s) not copied — ${m.lastFailed.join(', ')}.`, action: 'Run `node backup/verify.js` in backend/ for details.' });
+    // A table whose copy was cut off by the Mac sleeping (backup.sleepWatch) is
+    // retried on the next tick while awake — a warning, not a breakage, unless
+    // it has gone two days without a good copy, which is what a lid shut every
+    // night would look like.
+    const interrupted = new Set(m.lastInterrupted || []);
+    const broken = (m.lastFailed || []).filter(t => !interrupted.has(t));
+    const waiting = (m.lastFailed || []).filter(t => interrupted.has(t));
+    const lastGood = (t) => Date.parse(m.tables?.[t]?.lastOkAt || m.tables?.[t]?.parts?.at(-1)?.takenAt || 0) || 0;
+    const waitingH = waiting.length ? Math.max(...waiting.map(t => (now - lastGood(t)) / 3600e3)) : 0;
+    if (broken.length) checks.push({ ...base, state: 'fail', summary: `Last run ${ago(m.lastRunAt, now)}: ${broken.length} table(s) not copied — ${broken.join(', ')}.`, action: 'Run `node backup/verify.js` in backend/ for details.' });
     else if (ageH > 48) checks.push({ ...base, state: 'fail', summary: `No backup for ${Math.round(ageH)} hours (last ${ago(m.lastRunAt, now)}).` });
+    else if (waiting.length && waitingH > 48) checks.push({ ...base, state: 'fail', summary: `${waiting.join(', ')}: no good copy for ${Math.round(waitingH)} hours — every attempt was cut off by the Mac sleeping.`, action: 'Leave the Mac awake for a few minutes with the backend running; the next tick copies them.' });
+    else if (waiting.length) checks.push({ ...base, state: 'warn', summary: `Last run ${ago(m.lastRunAt, now)} was cut off by the Mac sleeping: ${waiting.join(', ')} — retried on the next tick while awake.` });
     else checks.push({ ...base, state: 'ok', summary: `${Object.keys(m.tables || {}).length} tables, ${rows.toLocaleString()} rows — last run ${ago(m.lastRunAt, now)}.` });
   }
 

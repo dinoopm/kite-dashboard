@@ -158,10 +158,41 @@ function defaultFetch(spec, { since }) {
 }
 
 /**
- * Back up every table. Per-table failures are reported, not thrown: one
- * missing table must not stop the others being copied.
+ * Notices the Mac sleeping. On 2026-11-25 the 04:52 IST run started in a
+ * five-second "dark wake" with the lid shut; the machine then woke for a few
+ * seconds every 15 minutes, the copy crept forward between them, and three
+ * small tables timed out across the sleeps. The copy was not broken — it was
+ * asleep — but it raised the red banner and a "Broken" notification.
+ *
+ * Timers do not run while the machine sleeps, so a beat due every second that
+ * arrives 15 seconds or more late means it slept in between. `schedule` and
+ * `clock` are injectable for tests.
  */
-async function runBackup({ fetchRows = defaultFetch, now = new Date(), only = null, scope = 'public', root = ROOT } = {}) {
+function sleepWatch({ beatMs = 1000, gapMs = 15000, clock = Date.now, schedule = setInterval, cancel = clearInterval } = {}) {
+  const gaps = [];
+  let last = clock();
+  const timer = schedule(() => {
+    const t = clock();
+    if (t - last >= gapMs) gaps.push({ from: last, to: t });
+    last = t;
+  }, beatMs);
+  timer?.unref?.();
+  return {
+    gaps,
+    /** Did the machine sleep at any point between these two wall-clock times? */
+    sleptBetween: (from, to) => gaps.some(g => g.to > from && g.from < to),
+    stop: () => cancel(timer),
+  };
+}
+
+/**
+ * Back up every table. Per-table failures are reported, not thrown: one
+ * missing table must not stop the others being copied. A table whose copy
+ * failed while the machine slept is marked `slept` (see sleepWatch): it is
+ * still in `lastFailed`, so it is retried and the day is not counted as done,
+ * but it is not reported as broken.
+ */
+async function runBackup({ fetchRows = defaultFetch, now = new Date(), only = null, scope = 'public', root = ROOT, watch = sleepWatch() } = {}) {
   const stamp = now.toISOString().replace(/[:]/g, '').slice(0, 15) + 'Z';
   const manifest = readManifest(root);
   const inScope = TABLES.filter(t => (scope === 'private') === t.private);
@@ -169,20 +200,28 @@ async function runBackup({ fetchRows = defaultFetch, now = new Date(), only = nu
   for (const name of Object.keys(manifest.tables)) if (!inScope.some(t => t.name === name)) delete manifest.tables[name];
   manifest.scope = scope;
   const results = [];
-  for (const spec of inScope) {
-    if (only && !only.includes(spec.name)) continue;
-    try {
-      const { e, rows, bytes } = await backupTable(spec, manifest.tables[spec.name], { fetchRows, stamp, takenAt: now.toISOString(), root });
-      manifest.tables[spec.name] = { ...e, lastOkAt: now.toISOString() };
-      results.push({ table: spec.name, ok: true, rows, bytes });
-    } catch (err) {
-      manifest.tables[spec.name] = { ...(manifest.tables[spec.name] || { mode: spec.mode, parts: [] }), lastError: err.message, lastErrorAt: now.toISOString() };
-      results.push({ table: spec.name, ok: false, error: err.message });
+  try {
+    for (const spec of inScope) {
+      if (only && !only.includes(spec.name)) continue;
+      const started = Date.now();
+      try {
+        const { e, rows, bytes } = await backupTable(spec, manifest.tables[spec.name], { fetchRows, stamp, takenAt: now.toISOString(), root });
+        manifest.tables[spec.name] = { ...e, lastOkAt: now.toISOString() };
+        results.push({ table: spec.name, ok: true, rows, bytes });
+      } catch (err) {
+        const slept = watch.sleptBetween(started, Date.now());
+        const error = slept ? `interrupted: the Mac slept during the copy (${err.message})` : err.message;
+        manifest.tables[spec.name] = { ...(manifest.tables[spec.name] || { mode: spec.mode, parts: [] }), lastError: error, lastErrorAt: now.toISOString() };
+        results.push({ table: spec.name, ok: false, error, slept });
+      }
+      writeManifest(manifest, root);
     }
-    writeManifest(manifest, root);
+  } finally {
+    watch.stop();
   }
   manifest.lastRunAt = now.toISOString();
   manifest.lastFailed = results.filter(r => !r.ok).map(r => r.table);
+  manifest.lastInterrupted = results.filter(r => !r.ok && r.slept).map(r => r.table);
   // The day counts as backed up only if every table was copied. The first
   // version set this unconditionally, so a run in which all 17 tables failed
   // (no network) marked the day done and nothing retried until the next night.
@@ -191,6 +230,19 @@ async function runBackup({ fetchRows = defaultFetch, now = new Date(), only = nu
   writeManifest(manifest, root);
   const failed = results.filter(r => !r.ok);
   return { ranAt: now.toISOString(), tables: results.length, rows: results.reduce((s, r) => s + (r.rows || 0), 0), bytes: results.reduce((s, r) => s + (r.bytes || 0), 0), failed };
+}
+
+/**
+ * What the daily job reports for a run. Tables cut off by the Mac sleeping
+ * are retried on the next tick, so they are noted, not reported as an error;
+ * any other failure is an error. Pure.
+ */
+function backupOutcome(r) {
+  const broken = r.failed.filter(f => !f.slept);
+  const slept = r.failed.filter(f => f.slept);
+  if (broken.length) return { error: `${broken.length} table(s) failed: ${broken.map(f => `${f.table} (${f.error})`).join('; ')}` };
+  if (slept.length) return { saved: r.rows, deferred: `the Mac slept during the copy; ${slept.map(f => f.table).join(', ')} retried on the next tick` };
+  return { saved: r.rows };
 }
 
 /** Once a UTC day, after 23:00 UTC (the evening scrapers have landed), or if a whole day was missed. */
@@ -213,4 +265,4 @@ function retryOnly(manifest, now = new Date()) {
   return manifest?.lastFailed?.length && manifest.lastRunAt?.slice(0, 10) === today ? manifest.lastFailed : null;
 }
 
-module.exports = { runBackup, backupTable, backupDue, retryOnly, readManifest, privateRoot, TABLES, PRIVATE, ROOT, writePart };
+module.exports = { runBackup, backupTable, backupDue, retryOnly, backupOutcome, sleepWatch, readManifest, privateRoot, TABLES, PRIVATE, ROOT, writePart };

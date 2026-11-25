@@ -7,7 +7,7 @@ const path = require('path');
 process.env.BACKUP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-'));
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost';
 process.env.SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || 'test-key';
-const { runBackup, backupDue, retryOnly, readManifest, privateRoot, TABLES, PRIVATE } = require('./backup');
+const { runBackup, backupDue, retryOnly, backupOutcome, sleepWatch, readManifest, privateRoot, TABLES, PRIVATE } = require('./backup');
 const { verifyAll, restorePlan, compare } = require('./verify');
 
 // A fake database: one personal table and one public table.
@@ -141,4 +141,41 @@ test('a retry the same day copies only the tables that failed', () => {
   assert.deepEqual(retryOnly(m, new Date('2026-11-21T00:39:00Z')), ['participant_oi']);
   assert.equal(retryOnly(m, new Date('2026-11-22T23:10:00Z')), null, 'a new day copies everything');
   assert.equal(retryOnly({ lastRunAt: '2026-11-21T00:09:00Z', lastFailed: [] }, new Date('2026-11-21T00:39:00Z')), null);
+});
+
+// 2026-11-25: the 04:52 IST run started in a five-second dark wake with the lid
+// shut, crept forward a few seconds every 15 minutes, and three tables timed
+// out across the sleeps. Not broken — asleep.
+test('sleepWatch: a beat that arrives late means the machine slept in between', () => {
+  let t = 1_000_000, beat = null;
+  const w = sleepWatch({ clock: () => t, schedule: (fn) => { beat = fn; return {}; }, cancel: () => {} });
+  t += 1000; beat();
+  t += 1000; beat();
+  assert.equal(w.gaps.length, 0, 'on time: awake');
+  const asleepFrom = t;
+  t += 16 * 60 * 1000; beat(); // the next beat, sixteen minutes late
+  assert.equal(w.gaps.length, 1);
+  assert.equal(w.sleptBetween(asleepFrom - 500, asleepFrom + 1000), true);
+  assert.equal(w.sleptBetween(t + 1, t + 5000), false, 'after waking');
+});
+
+test('a table that failed while the Mac slept is retried but not reported as broken', async () => {
+  const root = path.join(process.env.BACKUP_DIR, 'slept');
+  const asleep = { sleptBetween: () => true, stop: () => {} };
+  const r = await runBackup({
+    fetchRows: async () => { throw new Error('TimeoutError: The operation was aborted due to timeout'); },
+    now: new Date('2026-11-24T23:22:06Z'), scope: 'public', root, only: ['fii_dii_activity'], watch: asleep,
+  });
+  assert.equal(r.failed[0].slept, true);
+  const m = readManifest(root);
+  assert.deepEqual([m.lastFailed, m.lastInterrupted], [['fii_dii_activity'], ['fii_dii_activity']]);
+  assert.equal(m.lastRunDate, undefined, 'the day is not done, so the next tick retries');
+  assert.match(m.tables.fii_dii_activity.lastError, /the Mac slept/);
+  assert.deepEqual(backupOutcome(r), { saved: 0, deferred: 'the Mac slept during the copy; fii_dii_activity retried on the next tick' });
+});
+
+test('backupOutcome: any failure while awake is an error, even beside a slept one', () => {
+  const r = { rows: 5, failed: [{ table: 'a', error: 'relation does not exist', slept: false }, { table: 'b', error: 'x', slept: true }] };
+  assert.deepEqual(backupOutcome(r), { error: '1 table(s) failed: a (relation does not exist)' });
+  assert.deepEqual(backupOutcome({ rows: 7, failed: [] }), { saved: 7 });
 });

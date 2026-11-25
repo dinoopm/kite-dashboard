@@ -135,4 +135,17 @@ describe('backup checks', () => {
   test('never having run is unknown, not an alarm', () => {
     assert.equal(find(evaluate(bk({ tables: {} }), NOW), 'backup-public').state, 'unknown');
   });
+  // 25 Nov: three tables cut off by the Mac sleeping raised the red banner.
+  test('a copy cut off by sleep is a warning while it retries, broken after two days without a good copy', () => {
+    const t = (okH) => ({ ...tables, trade_log: { ...tables.trade_log, lastOkAt: iso(okH) } });
+    const slept = (okH, extra = {}) => find(evaluate(bk({ lastRunAt: iso(3), tables: t(okH), lastFailed: ['trade_log'], lastInterrupted: ['trade_log'], ...extra }), NOW), 'backup-public');
+    assert.equal(slept(20).state, 'warn');
+    assert.match(slept(20).summary, /cut off by the Mac sleeping: trade_log/);
+    assert.equal(slept(50).state, 'fail');
+    assert.match(slept(50).summary, /no good copy for 50 hours/);
+    // A real failure beside it is still a failure, and names only the real one.
+    const mixed = find(evaluate(bk({ lastRunAt: iso(3), tables: t(20), lastFailed: ['trade_log', 'fii'], lastInterrupted: ['trade_log'] }), NOW), 'backup-public');
+    assert.equal(mixed.state, 'fail');
+    assert.match(mixed.summary, /1 table\(s\) not copied — fii\./);
+  });
 });
