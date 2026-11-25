@@ -24,3 +24,30 @@ export function fmtDate(input) {
     return i >= 0 && i < 12 ? `${y}-${MONTHS[i]}-${d}` : m;
   });
 }
+
+/**
+ * A chart tooltip's heading for one bar. US bars carry timestamps such as
+ * "2025-11-14T05:00:00Z" (Alpaca stamps a daily bar at New York midnight);
+ * printed raw, or through toLocaleString, the month came out as a number —
+ * "11/14/2025, 10:30:00 AM". This names it like the rest of the app,
+ * "2025-Nov-14", with "21:35" added for intraday bars.
+ *
+ * `timeZone` decides the calendar day. A daily bar must be read in its
+ * exchange's zone, or a New York midnight lands on the previous day for a
+ * viewer west of New York. Intraday times are left in the viewer's zone, as
+ * the chart's axis shows them. A value that is not an ISO date (the India
+ * page already passes "Dec 19, 2025") comes back unchanged.
+ */
+export function fmtChartDate(value, { intraday = false, timeZone } = {}) {
+  if (value == null || value === '') return '';
+  const s = String(value);
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return fmtDate(s); // a bare day has no zone to shift
+  const at = new Date(s);
+  if (Number.isNaN(at.getTime())) return fmtDate(s);
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(at).map(x => [x.type, x.value]));
+  const day = fmtDate(`${p.year}-${p.month}-${p.day}`);
+  return intraday ? `${day} ${p.hour}:${p.minute}` : day;
+}

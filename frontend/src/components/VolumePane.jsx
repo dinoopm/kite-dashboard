@@ -4,6 +4,7 @@ import { hasTradedVolume, compactVolume } from '../lib/volume';
 import { barInterval, relativeVolume, barOpacity, sessionInProgress } from '../lib/relativeVolume';
 import SignalScore from './SignalScore';
 import { US_VOLUME_STUDY as STUDY } from '../lib/usVolumeStudy';
+import { fmtChartDate } from '../lib/formatDate';
 
 // Volume bars for the instrument pages, drawn as a short pane under the price
 // chart rather than as a second series on it. Volume is counted in shares and
@@ -33,6 +34,8 @@ const DOWN = '#ef4444';
 const FLAT = '#64748b';
 const THRUST_COLOR = '#a3e635'; // the Signals tab's colour for the same firing
 const AVG_COLOR = '#cbd5e1';
+// The zone a daily bar's date belongs to (see fmtChartDate).
+const MARKET_TZ = { US: 'America/New_York', IN: 'Asia/Kolkata' };
 
 // Colour by the day's own direction (close vs open), which is what the bar is
 // describing. Colouring by close-vs-previous-close would tell you about a gap
@@ -122,6 +125,8 @@ function VolumePane({ data, margin, height = 110, fmtAxisDate, market = 'IN' }) 
             <Tooltip
               cursor={{ fill: 'rgba(255,255,255,0.04)' }}
               contentStyle={{ backgroundColor: 'var(--bg-dark)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              // US bars arrive as raw timestamps and printed as such here.
+              labelFormatter={(d) => fmtChartDate(d, interval === 'intraday' ? { intraday: true } : { timeZone: MARKET_TZ[market] })}
               formatter={(v, name, item) => {
                 if (name === 'volAvg') return [compactVolume(Math.round(v)), `${rv?.period}-${unit} average`];
                 const i = item?.payload ? rows.indexOf(item.payload) : -1;

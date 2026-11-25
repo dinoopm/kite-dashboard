@@ -13,7 +13,8 @@ import {
 import VolumePane from '../../components/VolumePane'
 import { hasTradedVolume } from '../../lib/volume';
 import { breakoutRank, breakoutLabel } from '../../lib/breakout';
-import { fmtDate } from '../../lib/formatDate';
+import { fmtDate, fmtChartDate } from '../../lib/formatDate';
+import { barInterval } from '../../lib/relativeVolume';
 import { generateSignals } from '../../lib/signalEngine';
 import SignalChart from '../../components/SignalChart';
 import RedFlagsPanel from '../../components/RedFlagsPanel';
@@ -1167,7 +1168,10 @@ export default function UsInstrument() {
   const comparison = indexComparison.comparison;
   const comparing = comparison.base != null;
   const priceChartData = comparing ? comparison.data : bars;
-  const priceY = value => comparing ? percentageChange(value, comparison.base) : value;
+  // Read off the bars rather than the range: 1W is hourly bars too, and a
+  // tooltip that drops the time there names the same day eight times.
+  const tipIntraday = barInterval(priceChartData) === 'intraday' || intraday;
+  const priceY =value => comparing ? percentageChange(value, comparison.base) : value;
   const plottedDates = new Set(priceChartData.map(bar => bar.date));
   const priceMeasurement = usePointMeasurement(`${sym}/${range}/${showExtended}/${comparison.base ?? 'price'}/${activeTab}`);
 
@@ -1608,7 +1612,7 @@ export default function UsInstrument() {
                     <XAxis dataKey="date" tickFormatter={fmtAxis} tick={hasTradedVolume(priceChartData) ? false : { fill: GREY, fontSize: 11 }} height={hasTradedVolume(priceChartData) ? 1 : undefined} minTickGap={40} />
                     <YAxis domain={['auto', 'auto']} tick={{ fill: GREY, fontSize: 11 }} width={60} tickFormatter={(v) => comparing ? `${Number(v).toFixed(1)}%` : v.toFixed(0)} />
                     <Tooltip active={priceMeasurement.state.active || priceMeasurement.state.dragging ? false : undefined} contentStyle={{ background: 'var(--bg-panel)', border: '1px solid var(--border)', borderRadius: '8px' }}
-                      labelFormatter={(d) => new Date(d).toLocaleString('en-US')}
+                      labelFormatter={(d) => fmtChartDate(d, tipIntraday ? { intraday: true } : { timeZone: 'America/New_York' })}
                       formatter={(v, name) => [comparing ? `${Number(v).toFixed(2)}%` : `$${fmtPrice(v)}`, name]} />
                     <Legend />
                     {comparing && <ReferenceLine y={0} stroke={GREY} strokeDasharray="4 4" />}
