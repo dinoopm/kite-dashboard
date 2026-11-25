@@ -171,3 +171,14 @@ describe('regimeRuns / sinceFor', () => {
     assert.equal(sinceFor(h(['NEUTRAL', 'NEUTRAL']), 'NEUTRAL').atLeast, true);
   });
 });
+
+// The panel quotes this; it must exist, carry its provenance, and keep saying
+// what the study found — holding beat stepping out on RISK-OFF for both.
+test('the registry carries the timing study the panel quotes', () => {
+  const meta = require('./signals/registry').signalMeta('risk_regime');
+  const s = meta.timingStudy;
+  assert.ok(s?.ranOn && s.period?.from && s.period?.to, 'dated, with its period');
+  assert.ok(require('fs').existsSync(require('path').join(__dirname, '..', s.script)), s.script);
+  for (const sym of ['SPY', 'QQQ']) assert.ok(s.cagr[sym].hold > s.cagr[sym].outOnRiskOff, sym);
+  assert.match(meta.blockedReason, /not a buy\/sell signal/);
+});

@@ -39,6 +39,22 @@ export function readAtText(asOf, marketOpen, { now = new Date(), timeZone } = {}
   return `Read ${day}${time} · ${marketOpen ? 'US market open, updates every minute' : 'US market closed'}`
 }
 
+/**
+ * What the word did as a buy/sell rule, from the registry's copy of
+ * backend/moneyFlowTimingStudy.js. A red RISK-OFF reads as "sell"; replayed
+ * on the S&P 500 and Nasdaq 100, acting on it lost to holding, so the panel
+ * says so next to the word rather than leaving the colour to imply it.
+ */
+export function timingNote(study) {
+  const c = study?.cagr
+  if (!c?.SPY || !c?.QQQ || !study.period) return null
+  const years = `${study.period.from.slice(0, 4)}–${study.period.to.slice(0, 4)}`
+  return {
+    lead: 'Not a buy/sell signal.',
+    detail: `Replayed over ${years}, stepping out of the S&P 500 / Nasdaq 100 on RISK-OFF returned ${c.SPY.outOnRiskOff}% / ${c.QQQ.outOnRiskOff}% a year, against ${c.SPY.hold}% / ${c.QQQ.hold}% for holding.`,
+  }
+}
+
 /** How many times the word changed across the strip — its twitchiness, shown, not hidden. */
 export function changesIn(history) {
   let n = 0

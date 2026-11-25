@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import SignalScore from './SignalScore'
-import { sinceText, changesIn, cellTitle, fmtDay, readAtText } from '../lib/regimeHistory'
+import { sinceText, changesIn, cellTitle, fmtDay, readAtText, timingNote } from '../lib/regimeHistory'
 
 // Risk-On / Risk-Off gauge (/api/risk-regime): are stocks or bonds winning
 // the money right now? Three deterministic signals — 10Y yield direction,
@@ -42,7 +42,7 @@ function RegimeHistory({ history, since }) {
     if (last && last.label === h.label) last.n++
     else runs.push({ label: h.label, n: 1, from: h.date })
   }
-  const aria = `Money flow over the last ${history.length} sessions: ` + runs.map(r => `${r.label} for ${r.n} from ${fmtDay(r.from)}`).join(', ')
+  const aria = `US money flow over the last ${history.length} sessions: ` + runs.map(r => `${r.label} for ${r.n} from ${fmtDay(r.from)}`).join(', ')
   return (
     <div style={{ marginTop: '0.8rem' }}>
       {line && <div style={{ fontSize: '0.78rem', color: 'var(--text-primary)', marginBottom: '0.4rem' }}>{line}</div>}
@@ -91,11 +91,12 @@ export default function RiskRegimePanel() {
   if (!d) return null
   const t = TONE[d.verdict.tone] || TONE.neutral
   const readAt = readAtText(d.asOf, d.marketOpen)
+  const timing = timingNote(d.timingStudy)
 
   return (
     <div className="glass-panel" style={{ padding: '1.1rem 1.3rem', marginBottom: '1.5rem', borderLeft: `3px solid ${t.color}`, background: t.bg }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.7rem', flexWrap: 'wrap', marginBottom: '0.7rem' }}>
-        <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>Money flow</span>
+        <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>US money flow</span>
         <span style={{
           fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.5px',
           color: t.color, border: `1px solid ${t.border}`, borderRadius: '5px', padding: '0.1rem 0.5rem',
@@ -120,6 +121,12 @@ export default function RiskRegimePanel() {
       </div>
 
       <RegimeHistory history={d.history} since={d.since} />
+
+      {timing && (
+        <div style={{ marginTop: '0.55rem', fontSize: '0.72rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+          <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{timing.lead}</span> {timing.detail}
+        </div>
+      )}
 
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem', flexWrap: 'wrap', marginTop: '0.7rem', paddingTop: '0.6rem', borderTop: '1px solid var(--border)' }}>
         <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>🇮🇳 {d.indiaNote}</span>

@@ -1,6 +1,20 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { sinceText, changesIn, cellTitle, readAtText } from './regimeHistory.js'
+import { sinceText, changesIn, cellTitle, readAtText, timingNote } from './regimeHistory.js'
+
+describe('timingNote', () => {
+  test('quotes both indexes, holding beside stepping out, with the years', () => {
+    const study = { period: { from: '2007-05-10', to: '2026-11-20' }, cagr: { SPY: { hold: 10.4, outOnRiskOff: 4.6 }, QQQ: { hold: 15.4, outOnRiskOff: 8.7 } } }
+    assert.deepEqual(timingNote(study), {
+      lead: 'Not a buy/sell signal.',
+      detail: 'Replayed over 2007–2026, stepping out of the S&P 500 / Nasdaq 100 on RISK-OFF returned 4.6% / 8.7% a year, against 10.4% / 15.4% for holding.',
+    })
+  })
+  test('no study, no line', () => {
+    assert.equal(timingNote(null), null)
+    assert.equal(timingNote({ cagr: { SPY: {} } }), null)
+  })
+})
 
 describe('readAtText', () => {
   const IST = { timeZone: 'Asia/Kolkata', now: new Date('2026-11-23T17:30:00Z') }

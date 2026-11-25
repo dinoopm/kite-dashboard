@@ -315,6 +315,8 @@ async function riskRegime({ now = new Date() } = {}) {
     settled: history.length ? history[history.length - 1] : null,
     sessionDate, sessionComplete: sessionDate ? sessionComplete(sessionDate, now) : false,
     rules: RULES, ruleVersion: RULE_VERSION, validation: validationEntry(),
+    // How the word did as a buy/sell rule on SPY and QQQ (moneyFlowTimingStudy.js), for the panel to say.
+    timingStudy: require('./signals/registry').signalMeta('risk_regime')?.timingStudy || null,
     asOf: now.toISOString(), marketOpen: usSessionOpen(now),
     source: `${live ? 'CNBC live 10Y' : 'Yahoo ^TNX'} + Yahoo daily closes — TLT, SPY, HYG, LQD`,
   };
