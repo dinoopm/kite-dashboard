@@ -19,13 +19,60 @@ describe('evaluate', () => {
     assert.equal(r.counts.fail, 0);
   });
 
-  test('a job whose last run failed is a failure, with its error and streak', () => {
+  test('a job that failed several runs in a row is a failure, with its error and streak', () => {
     const i = healthy();
     i.outcomes['job-picks'] = { lastOk: false, lastOkAt: iso(26), lastErrorAt: iso(0.5), lastError: 'statement timeout', consecutiveFailures: 3 };
     const c = find(evaluate(i, NOW), 'job-picks');
     assert.equal(c.state, 'fail');
     assert.match(c.summary, /statement timeout/);
     assert.match(c.summary, /3 runs in a row/);
+  });
+
+  // 28 Nov: the first pass after the Mac woke lost one Supabase call, the
+  // banner went red and a notification went out, and the next tick fixed it.
+  describe('a job failure waits for its retry', () => {
+    const failed = (minsAgo, extra = {}) => ({ lastOk: false, lastOkAt: iso(26), lastRunAt: iso(minsAgo / 60), lastErrorAt: iso(minsAgo / 60),
+      lastError: 'stock_pick_snapshots: TypeError: fetch failed', consecutiveFailures: 1, ...extra });
+    const picks = (i, rec) => { i.outcomes['job-picks'] = rec; return find(evaluate(i, NOW), 'job-picks'); };
+
+    test('the first failure warns, with its error and the retry, and raises no banner', () => {
+      const i = healthy();
+      const c = picks(i, failed(18));
+      assert.equal(c.state, 'warn');
+      assert.match(c.summary, /^Failed 18 min ago: stock_pick_snapshots: TypeError: fetch failed/);
+      assert.match(c.summary, /retries on the next tick/);
+      assert.equal(evaluate(i, NOW).ok, true);
+    });
+
+    test('a second failure in a row is a failure', () => {
+      const c = picks(healthy(), failed(5, { consecutiveFailures: 2 }));
+      assert.equal(c.state, 'fail');
+      assert.match(c.summary, /2 runs in a row/);
+    });
+
+    // The retry never came: the scheduler stopped, or this job was skipped.
+    test('a single failure with no run since for over one and a half ticks is a failure', () => {
+      const i = healthy();
+      i.tick = { ranAt: iso(50 / 60), finishedAt: iso(50 / 60) }; // the pass that failed, and none since
+      const c = picks(i, failed(50));
+      assert.equal(c.state, 'fail');
+      assert.match(c.summary, /no run since/i);
+      assert.equal(picks(i, failed(40)).state, 'warn');
+      // The tick length is the scheduler's own record of it; 30 minutes without one.
+      i.scheduled = { ...i.scheduled, tickMs: 10 * 60 * 1000 };
+      assert.equal(picks(i, failed(20)).state, 'fail');
+      i.scheduled = null;
+      assert.equal(picks(i, failed(40)).state, 'warn');
+      assert.equal(picks(i, failed(50)).state, 'fail');
+      // No timestamp to age it by is not a fresh failure.
+      assert.equal(picks(i, failed(5, { lastErrorAt: undefined })).state, 'fail');
+    });
+
+    test('a success after the failure clears it', () => {
+      const c = picks(healthy(), { ...failed(48), lastOk: true, lastOkAt: iso(0.2), lastRunAt: iso(0.2), lastDetail: 'skipped: already current', consecutiveFailures: 0 });
+      assert.equal(c.state, 'ok');
+      assert.match(c.summary, /skipped: already current/);
+    });
   });
 
   // A job that silently stopped being run — no error, just nothing — while the
@@ -96,7 +143,7 @@ describe('evaluate', () => {
 
   test('failures sort first', () => {
     const i = healthy();
-    i.outcomes['job-macro'] = { lastOk: false, lastErrorAt: iso(1), lastError: 'x' };
+    i.outcomes['job-macro'] = { lastOk: false, lastErrorAt: iso(1), lastError: 'x', consecutiveFailures: 2 };
     assert.equal(evaluate(i, NOW).checks[0].id, 'job-macro');
   });
 });
