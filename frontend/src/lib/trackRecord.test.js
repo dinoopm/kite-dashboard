@@ -16,6 +16,13 @@ describe('statusOf', () => {
   test('"no clear edge" is its own state, not "too few"', () => {
     assert.equal(statusOf(h('thin', 'no clear edge (+0.07%, n=194)')), 'no-edge')
   })
+  // The signal scorers' within-noise state: enough firings, but the
+  // independent windows split the way coin flips would. Measured, no edge —
+  // never "measured, with a result", whichever way the median leans.
+  test('a within-noise headline is no-edge, for buys and warnings alike', () => {
+    assert.equal(statusOf(h('noise', '+0.08% vs NIFTY over 10d (n=330) — within noise')), 'no-edge')
+    assert.equal(statusOf(h('noise', '-5.28% vs NIFTY over 10d (n=2333) — within noise')), 'no-edge')
+  })
   test('every state has a title and an explanation', () => {
     for (const s of STATUS_ORDER) assert.ok(STATUS_META[s].title && STATUS_META[s].blurb)
   })
@@ -97,6 +104,19 @@ describe('mergeScorecards', () => {
     assert.deepEqual(mergeScorecards({}), [])
     assert.equal(mergeScorecards({ usPicks }).length, 1)
     assert.equal(mergeScorecards().length, 0)
+  })
+
+  test('a noise row sits with the no-edge rows, its number still in the text', () => {
+    const card = { params: {}, signals: [
+      { signal: 'volume_thrust', label: 'Volume thrust', source: 'reconstructed', ruleVersion: 'v1', currentRules: true, firings: 8170, headline: h('noise', '-0.3% vs NIFTY over 10d (n=8168) — within noise') },
+      { signal: 'picks_top10', label: 'Quant picks (top 10)', source: 'recorded', ruleVersion: 'legacy', currentRules: null, firings: 1455, headline: h('negative', '-3.23% vs NIFTY over 10d (n=1333)') },
+    ] }
+    const rows = mergeScorecards({ india: card })
+    assert.deepEqual(rows.map(r => [r.signal, r.status]), [['volume_thrust', 'no-edge'], ['picks_top10', 'measured']])
+    assert.match(rows[0].headline.text, /-0\.3%/)
+    assert.deepEqual(summarize(rows).counts, { measured: 1, 'no-edge': 1, thin: 0, blocked: 0 })
+    // The per-version table reads the state too, so a noise version is grey there.
+    assert.equal(rows[0].versions[0].state, 'noise')
   })
 
   test('summarize counts every row once, in a known state', () => {

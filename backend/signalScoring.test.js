@@ -1,6 +1,6 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { forwardReturn, indexOfDate, scoreSignal, summarise } = require('./signalScoring');
+const { forwardReturn, indexOfDate, scoreSignal, summarise, independentWindows, signTestPValue, distinguishable } = require('./signalScoring');
 
 // Deterministic series: close = base * (1 + step)^i, one bar per day.
 const series = (base, step, n = 60, startDay = 1) =>
@@ -139,6 +139,111 @@ describe('scoreSignal', () => {
   });
 });
 
+// ─── the noise test ─────────────────────────────────────────────────────────
+// The n that matters is independent windows, not firings. These hold the
+// grouping, the exact binomial, and the rule that both have to agree with the
+// median before a badge may take a colour.
+
+describe('independentWindows', () => {
+  test('firings within one horizon of a window\'s opener share it; the next one past opens another', () => {
+    const w = independentWindows([0, 3, 9, 10, 12, 25].map(pos => ({ pos, excess: 1 })), 10);
+    assert.deepEqual(w.map(x => [x.start, x.values.length]), [[0, 3], [10, 2], [25, 1]]);
+  });
+
+  test('order of input does not matter — the calendar does', () => {
+    const a = independentWindows([{ pos: 12, excess: 1 }, { pos: 0, excess: 2 }, { pos: 10, excess: 3 }], 10);
+    assert.deepEqual(a.map(x => x.start), [0, 10]);
+  });
+
+  test('fifty symbols on one day are one window, not fifty', () => {
+    const w = independentWindows(Array.from({ length: 50 }, () => ({ pos: 7, excess: 0.5 })), 10);
+    assert.equal(w.length, 1);
+  });
+
+  test('a signal firing every session for 100 sessions has about 100 / horizon windows', () => {
+    const w = independentWindows(Array.from({ length: 100 }, (_, pos) => ({ pos, excess: 1 })), 10);
+    assert.equal(w.length, 10);
+  });
+});
+
+describe('signTestPValue', () => {
+  // Hand-checkable against a binomial table: P(X ≥ 13 | n=17, p=½) = 3214 / 2^17.
+  test('matches the exact two-sided binomial', () => {
+    assert.ok(Math.abs(signTestPValue(13, 17) - 2 * 3214 / 131072) < 1e-12);
+    assert.ok(Math.abs(signTestPValue(4, 17) - 2 * 3214 / 131072) < 1e-12, 'symmetric');
+    assert.ok(Math.abs(signTestPValue(5, 5) - 0.0625) < 1e-12);
+    assert.ok(Math.abs(signTestPValue(6, 6) - 0.03125) < 1e-12);
+  });
+
+  test('an even split is p = 1, never above it', () => {
+    assert.equal(signTestPValue(10, 20), 1);
+    assert.equal(signTestPValue(0, 0), 1);
+  });
+
+  test('does not overflow on hundreds of windows', () => {
+    const p = signTestPValue(300, 500);
+    assert.ok(p > 0 && p < 1e-4, `got ${p}`);
+  });
+});
+
+describe('distinguishable', () => {
+  const w = (beat, lagged) => ({ n: beat + lagged, beat, lagged, flat: 0, pValue: signTestPValue(beat, beat + lagged) });
+
+  test('needs the windows to split unevenly enough that a coin rarely would', () => {
+    assert.equal(distinguishable(w(13, 4), 0.8), true);
+    assert.equal(distinguishable(w(12, 5), 0.8), false, 'p ≈ 0.14 is what chance does');
+  });
+
+  test('five windows can never be enough, however one-sided', () => {
+    assert.equal(distinguishable(w(5, 0), 3), false);
+  });
+
+  test('a warning is tested on the lagging side', () => {
+    assert.equal(distinguishable(w(4, 13), -0.8), true);
+    assert.equal(distinguishable(w(13, 4), -0.8), false, 'median lagged but most windows beat');
+  });
+
+  test('a median the windows disagree with is not a result', () => {
+    assert.equal(distinguishable(w(4, 13), 0.3), false);
+  });
+
+  test('missing window stats are untested, so not distinguishable', () => {
+    assert.equal(distinguishable(null, 2), false);
+    assert.equal(distinguishable(w(20, 0), 0), false);
+  });
+});
+
+describe('scoreSignal window test', () => {
+  const N = 220;
+  const cal = (step, base = 100) => Array.from({ length: N }, (_, i) => ({ date: `d${String(i).padStart(3, '0')}`, close: +(base * Math.pow(1 + step, i)).toFixed(6) }));
+  const bench = cal(0.001, 1000);
+  const fast = cal(0.003);
+
+  // The case that started this: every firing beat, n is large, and it is all
+  // one burst. It is one piece of evidence and must be scored as one.
+  test('forty firings in one burst are one window and stay within noise', () => {
+    const emissions = Array.from({ length: 40 }, (_, i) => ({ symbol: 'FAST', date: `d${String(5 + (i % 4)).padStart(3, '0')}` }));
+    const s = scoreSignal(emissions, { FAST: fast }, { horizons: [10], benchmark: bench });
+    assert.equal(s['10d'].nExcess, 40);
+    assert.equal(s['10d'].hitRateExcess, 1);
+    assert.deepEqual([s['10d'].windows.n, s['10d'].windows.beat], [1, 1]);
+    assert.equal(distinguishable(s['10d'].windows, s['10d'].medianExcessPct), false);
+  });
+
+  test('the same edge spread over twenty separate windows is distinguishable', () => {
+    const emissions = Array.from({ length: 20 }, (_, i) => ({ symbol: 'FAST', date: `d${String(i * 10).padStart(3, '0')}` }));
+    const s = scoreSignal(emissions, { FAST: fast }, { horizons: [10], benchmark: bench });
+    assert.equal(s['10d'].windows.n, 20);
+    assert.ok(s['10d'].windows.pValue < 1e-5);
+    assert.equal(distinguishable(s['10d'].windows, s['10d'].medianExcessPct), true);
+  });
+
+  test('no benchmark, no window test', () => {
+    const s = scoreSignal([{ symbol: 'FAST', date: 'd000' }], { FAST: fast }, { horizons: [10] });
+    assert.equal(s['10d'].windows, null);
+  });
+});
+
 describe('summarise', () => {
   test('refuses to call a result on a small sample', () => {
     assert.match(summarise({ n: 7, medianPct: 5, medianExcessPct: 3 }), /too few/);
@@ -156,5 +261,12 @@ describe('summarise', () => {
 
   test('falls back to raw return when there is no benchmark', () => {
     assert.match(summarise({ n: 40, medianPct: 1.5, medianExcessPct: null }), /no benchmark/);
+  });
+
+  test('names a direction only when it stands apart from noise', () => {
+    const windows = (beat, lagged) => ({ n: beat + lagged, beat, lagged, flat: 0, pValue: signTestPValue(beat, beat + lagged) });
+    assert.match(summarise({ n: 330, medianPct: 1, medianExcessPct: 0.08, windows: windows(9, 8) }), /within noise \(17 independent windows\)/);
+    assert.doesNotMatch(summarise({ n: 330, medianPct: 1, medianExcessPct: 0.9, windows: windows(15, 2) }), /noise|not tested/);
+    assert.match(summarise({ n: 40, medianPct: 1, medianExcessPct: 2.5 }), /independence not tested/);
   });
 });

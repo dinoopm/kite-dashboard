@@ -8,13 +8,20 @@ import { useSignalScore } from '../lib/useSignalScore'
 // Putting the number where the claim is made is the whole point.
 //
 // The badge never flatters. It shows excess over NIFTY rather than raw return,
-// stays grey and says "too few to judge" below the sample floor, and renders
-// negative edges in the same size type as positive ones.
+// stays grey and says "too few to judge" below the sample floor, stays grey
+// with its number shown when the edge is within noise, and renders negative
+// edges in the same size type as positive ones.
 
 const TONE = {
   positive:      { color: '#34d399', border: 'rgba(52,211,153,0.35)', bg: 'rgba(52,211,153,0.10)' },
   negative:      { color: '#fca5a5', border: 'rgba(252,165,165,0.35)', bg: 'rgba(252,165,165,0.10)' },
   thin:          { color: 'var(--text-secondary)', border: 'var(--border)', bg: 'transparent' },
+  // Enough firings, but the independent windows split the way coin flips
+  // would (backend signalScoring.distinguishable). Grey, for buys and warnings
+  // alike: a +0.08% median in green is how a dashboard talks someone into a
+  // habit. The text still carries the number, so nothing is hidden — it is
+  // just not called a result.
+  noise:         { color: 'var(--text-secondary)', border: 'var(--border)', bg: 'transparent' },
   'no-data':     { color: 'var(--text-secondary)', border: 'var(--border)', bg: 'transparent' },
   'no-benchmark':{ color: 'var(--text-secondary)', border: 'var(--border)', bg: 'transparent' },
   unscoreable:   { color: '#fcd34d', border: 'rgba(252,211,77,0.35)', bg: 'rgba(252,211,77,0.08)' },

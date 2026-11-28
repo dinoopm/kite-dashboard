@@ -6,7 +6,14 @@ process.env.SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || 'test-key
 const { headline, present, MIN_N } = require('./scorecard');
 const { runSignalScorecard } = require('./scorecard');
 
+const { signTestPValue } = require('../signalScoring');
+
 const rows = (over) => present({ '5d': { n: 0, unresolved: 0 }, '10d': { n: 0, unresolved: 0 }, ...over });
+// The independent-window sign test scoreSignal attaches; built by hand here so
+// each case states exactly how the windows split.
+const win = (beat, lagged, flat = 0) => ({ n: beat + lagged + flat, beat, lagged, flat, pValue: signTestPValue(beat, beat + lagged) });
+const CLEAR_BEAT = win(15, 2);
+const CLEAR_LAG = win(2, 15);
 
 describe('present', () => {
   test('converts rates to percentages and rounds returns', () => {
@@ -63,19 +70,19 @@ describe('headline', () => {
   });
 
   test('reports a positive edge once the sample is adequate', () => {
-    const h = headline(rows({ '10d': { n: 60, unresolved: 3, medianExcessPct: 1.4 } }));
+    const h = headline(rows({ '10d': { n: 60, unresolved: 3, medianExcessPct: 1.4, windows: CLEAR_BEAT } }));
     assert.equal(h.state, 'positive');
     assert.match(h.text, /\+1\.4% vs NIFTY over 10d \(n=60\)/);
   });
 
   test('reports a negative edge just as plainly', () => {
-    const h = headline(rows({ '10d': { n: 60, unresolved: 3, medianExcessPct: -1.4 } }));
+    const h = headline(rows({ '10d': { n: 60, unresolved: 3, medianExcessPct: -1.4, windows: CLEAR_LAG } }));
     assert.equal(h.state, 'negative');
     assert.match(h.detail, /lagged the index by 1\.4%/);
   });
 
   test('marks a reconstructed sample as such', () => {
-    const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianExcessPct: 0.5 } }), { source: 'reconstructed' });
+    const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianExcessPct: 0.5, windows: CLEAR_BEAT } }), { source: 'reconstructed' });
     assert.match(h.detail, /reconstructed from stored prices/);
   });
 
@@ -83,14 +90,14 @@ describe('headline', () => {
   // colours follow `state`, so getting this backwards would paint a correct
   // warning in the colour this app uses for "beat the index".
   test('a bearish signal that lagged the index is the claim HOLDING', () => {
-    const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianExcessPct: -1.4 } }), { direction: 'bearish' });
+    const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianExcessPct: -1.4, windows: CLEAR_LAG } }), { direction: 'bearish' });
     assert.equal(h.state, 'held');
     assert.match(h.text, /warning held/);
     assert.ok(!/positive|negative/.test(h.state), 'must not borrow the bullish states');
   });
 
   test('a bearish signal that BEAT the index is the claim refuted', () => {
-    const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianExcessPct: 1.4 } }), { direction: 'bearish' });
+    const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianExcessPct: 1.4, windows: CLEAR_BEAT } }), { direction: 'bearish' });
     assert.equal(h.state, 'refuted');
     assert.match(h.text, /warning did not hold/);
     assert.match(h.detail, /evidence against acting on the warning/);
@@ -105,6 +112,70 @@ describe('headline', () => {
     const h = headline(rows({ '10d': { n: 60, unresolved: 0, medianPct: 2, medianExcessPct: null } }));
     assert.equal(h.state, 'no-benchmark');
     assert.match(h.detail, /mostly reflects the market/);
+  });
+
+  // ─── within noise ─────────────────────────────────────────────────────────
+  // Past the sample floor, a sign is not a result. These hold both sides of
+  // the line, for buys and for warnings, and that the number stays visible.
+
+  test('a small edge the windows cannot tell from chance is noise, number still shown', () => {
+    const h = headline(rows({ '10d': { n: 330, unresolved: 0, medianExcessPct: 0.08, windows: win(9, 8) } }));
+    assert.equal(h.state, 'noise');
+    assert.match(h.text, /^\+0\.08% vs NIFTY over 10d \(n=330\) — within noise$/);
+    assert.match(h.detail, /330 firings are grouped into independent 10-session windows: 17 of them\. 9 beat NIFTY and 8 lagged/);
+    assert.match(h.detail, /cannot be told apart from no edge/);
+  });
+
+  test('a big median on a handful of windows is still noise — n is windows, not firings', () => {
+    const h = headline(rows({ '10d': { n: 5000, unresolved: 0, medianExcessPct: -5.3, windows: win(0, 3) } }));
+    assert.equal(h.state, 'noise');
+    assert.match(h.detail, /With 3 independent windows, even every one agreeing/);
+  });
+
+  test('the same edge across enough independent windows takes its colour', () => {
+    const h = headline(rows({ '10d': { n: 330, unresolved: 0, medianExcessPct: 0.08, windows: win(13, 4) } }));
+    assert.equal(h.state, 'positive');
+    assert.match(h.detail, /13 beat NIFTY and 4 lagged; a fair coin, tossed once per window, splits at least that unevenly 4\.9% of the time/);
+  });
+
+  test('just short of the line stays grey', () => {
+    assert.equal(headline(rows({ '10d': { n: 330, unresolved: 0, medianExcessPct: 0.4, windows: win(12, 5) } })).state, 'noise');
+  });
+
+  test('a median the windows disagree with is noise, not a result', () => {
+    // One fat window beat; most lagged. The pooled median is that one window.
+    assert.equal(headline(rows({ '10d': { n: 330, unresolved: 0, medianExcessPct: 0.6, windows: CLEAR_LAG } })).state, 'noise');
+  });
+
+  test('a warning inside the noise neither held nor was refuted', () => {
+    for (const edge of [-0.3, 0.3]) {
+      const h = headline(rows({ '10d': { n: 120, unresolved: 0, medianExcessPct: edge, windows: win(8, 9) } }), { direction: 'bearish' });
+      assert.equal(h.state, 'noise', `edge ${edge}`);
+      assert.match(h.detail, /neither held nor was refuted/);
+    }
+  });
+
+  test('a warning past the noise line is tested on the lagging side', () => {
+    const held = headline(rows({ '10d': { n: 120, unresolved: 0, medianExcessPct: -0.9, windows: CLEAR_LAG } }), { direction: 'bearish' });
+    assert.equal(held.state, 'held');
+    assert.match(held.detail, /2 beat NIFTY and 15 lagged/);
+    // Lagging median, but most windows beat: not a held warning.
+    assert.equal(headline(rows({ '10d': { n: 120, unresolved: 0, medianExcessPct: -0.9, windows: CLEAR_BEAT } }), { direction: 'bearish' }).state, 'noise');
+  });
+
+  test('rows without a window test are not given a colour they were never tested for', () => {
+    const h = headline([{ horizon: '10d', n: 60, unresolved: 0, medianExcessPct: 2, underSampled: false }]);
+    assert.equal(h.state, 'noise');
+    assert.match(h.detail, /was not measured, so no direction is claimed/);
+  });
+
+  test('the sample floor still comes first', () => {
+    assert.equal(headline(rows({ '10d': { n: MIN_N - 1, unresolved: 0, medianExcessPct: 3, windows: CLEAR_BEAT } })).state, 'thin');
+  });
+
+  test('present carries the window test through, unrounded', () => {
+    const [r] = present({ '10d': { n: 30, unresolved: 0, medianExcessPct: 1, windows: win(13, 4) } });
+    assert.equal(r.windows.pValue, signTestPValue(13, 17));
   });
 
   test('names the benchmark it was given', () => {

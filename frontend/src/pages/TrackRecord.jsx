@@ -24,7 +24,7 @@ const SOURCES = [
 // "beat the benchmark"; a warning that worked is amber, never green.
 const TONE = {
   positive: '#34d399', negative: '#fca5a5', held: '#fbbf24', refuted: GREY,
-  thin: GREY, 'no-data': GREY, 'no-benchmark': GREY, unscoreable: '#fcd34d',
+  noise: GREY, thin: GREY, 'no-data': GREY, 'no-benchmark': GREY, unscoreable: '#fcd34d',
 }
 const STATUS_ACCENT = { measured: '#34d399', 'no-edge': '#94a3b8', thin: '#64748b', blocked: '#fcd34d' }
 const MARKETS = [{ key: 'all', label: 'All' }, { key: 'IN', label: 'India' }, { key: 'US', label: 'US' }]

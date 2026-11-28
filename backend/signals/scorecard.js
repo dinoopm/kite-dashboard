@@ -15,7 +15,7 @@
 //                 assembled after the fact, and pooling it with recorded rows
 //                 would launder the weaker evidence into the stronger.
 
-const { scoreSignal, summarise, DEFAULT_COST_MODEL } = require('../signalScoring');
+const { scoreSignal, summarise, distinguishable, DEFAULT_COST_MODEL } = require('../signalScoring');
 const { normalizeEmission } = require('./audit');
 const { createClient } = require('../auth/database');
 const { PRICE_RULE_VERSION } = require('./ruleVersions');
@@ -109,6 +109,9 @@ function present(stats) {
     medianExcessPct: pct(s.medianExcessPct),
     meanExcessPct: pct(s.meanExcessPct),
     hitRateExcessPct: rate(s.hitRateExcess),
+    // Not rounded: headline() compares pValue with NOISE_ALPHA, and rounding
+    // first could carry a 0.0504 across the line.
+    windows: s.windows || null,
     nNet: s.nNet,
     medianNetPct: pct(s.medianNetPct),
     meanNetPct: pct(s.meanNetPct),
@@ -123,6 +126,19 @@ function present(stats) {
   }));
 }
 
+// How often a fair coin would do it, in words a badge tooltip can carry.
+const chance = (p) => (p < 0.001 ? 'less than 0.1%' : `${+(p * 100).toFixed(p < 0.1 ? 1 : 0)}%`);
+
+/**
+ * The independent-window evidence behind a headline, as a sentence. Shown on
+ * BOTH sides of the noise line, so a coloured badge carries the same count a
+ * grey one does and the reader can see how close it came.
+ */
+function windowEvidence(w, { n, benchmarkLabel, sessions }) {
+  if (!w) return `How independent these ${n} firings are was not measured, so no direction is claimed for them.`;
+  return `Firings a few sessions apart share most of a ${sessions}-session path, and many symbols firing on one day are close to one observation, so the ${n} firings are grouped into independent ${sessions}-session windows: ${w.n} of them. ${w.beat} beat ${benchmarkLabel} and ${w.lagged} lagged${w.flat ? ` (${w.flat} level)` : ''}; a fair coin, tossed once per window, splits at least that unevenly ${chance(w.pValue)} of the time.`;
+}
+
 /**
  * The headline a UI can put next to the signal itself.
  *
@@ -130,6 +146,12 @@ function present(stats) {
  * horizon only, refuses to speak below MIN_N, and leads with excess over the
  * index rather than raw return, because raw return mostly measures the market
  * and would flatter every signal in a rising one.
+ *
+ * Past MIN_N, a median is only given a colour when it stands apart from noise
+ * (signalScoring.distinguishable: a sign test over independent windows, not
+ * firings). Otherwise the state is `noise` — grey, number still shown — for
+ * bullish and bearish signals alike. +0.08% on 330 firings that fall in
+ * seventeen windows is not a finding, and green would say it was.
  */
 function headline(rows, { source, blockedReason, direction = 'bullish', benchmarkLabel = 'NIFTY' } = {}) {
   if (blockedReason) return { state: 'unscoreable', text: 'Cannot be scored yet', detail: blockedReason };
@@ -138,8 +160,27 @@ function headline(rows, { source, blockedReason, direction = 'bullish', benchmar
   if (mid.underSampled) return { state: 'thin', text: `n=${mid.n} — too few to judge`, detail: `Needs ${MIN_N}+ resolved firings before a direction means anything.` };
   const edge = mid.medianExcessPct;
   if (edge == null) return { state: 'no-benchmark', text: `median ${mid.medianPct}% (no benchmark)`, detail: 'Index unavailable, so this is raw return and mostly reflects the market.' };
-  const measured = `Median ${edge > 0 ? 'beat' : 'lagged'} the index by ${Math.abs(edge)}% over 10 sessions across ${mid.n} resolved firings${source === 'reconstructed' ? ', reconstructed from stored prices' : ''}.`;
-  const sign = `${edge > 0 ? '+' : ''}${edge}% vs ${benchmarkLabel} over 10d (n=${mid.n})`;
+  const sessions = parseInt(mid.horizon, 10) || 10;
+  const measured = `Median ${edge > 0 ? 'beat' : edge < 0 ? 'lagged' : 'matched'} the index${edge ? ` by ${Math.abs(edge)}%` : ''} over ${sessions} sessions across ${mid.n} resolved firings${source === 'reconstructed' ? ', reconstructed from stored prices' : ''}.`;
+  const signed = `${edge > 0 ? '+' : ''}${edge}%`;
+  const sign = `${signed} vs ${benchmarkLabel} over ${sessions}d (n=${mid.n})`;
+  const evidence = windowEvidence(mid.windows, { n: mid.n, benchmarkLabel, sessions });
+
+  // The noise line, before direction: a warning is held to it exactly as a
+  // buy is, so a warning that "did not hold" by 0.05% is not called refuted.
+  if (!distinguishable(mid.windows, edge)) {
+    const few = mid.windows && mid.windows.n < 6
+      ? ` With ${mid.windows.n} independent window${mid.windows.n === 1 ? '' : 's'}, even every one agreeing would be something a coin does often.`
+      : '';
+    const reading = direction === 'bearish'
+      ? 'This signal claims weakness, and the data cannot tell that claim apart from no claim at all: it neither held nor was refuted.'
+      : `The ${signed} cannot be told apart from no edge at all.`;
+    return {
+      state: 'noise',
+      text: `${sign} — within noise`,
+      detail: `${measured}\n\n${evidence}${few}\n\n${reading}`,
+    };
+  }
 
   // A bearish signal is a warning, so the arithmetic that VINDICATES it is the
   // opposite of the arithmetic that vindicates a buy. Reusing the bullish
@@ -152,14 +193,14 @@ function headline(rows, { source, blockedReason, direction = 'bullish', benchmar
     return {
       state: held ? 'held' : 'refuted',
       text: `${sign} — warning ${held ? 'held' : 'did not hold'}`,
-      detail: `${measured}\n\nThis signal claims weakness, so lagging the index is the claim HOLDING and beating it is the claim being refuted. ${held ? 'It held over this sample.' : 'It did not hold: the flagged bars went on to beat the index, which is evidence against acting on the warning.'}`,
+      detail: `${measured}\n\n${evidence}\n\nThis signal claims weakness, so lagging the index is the claim HOLDING and beating it is the claim being refuted. ${held ? 'It held over this sample.' : 'It did not hold: the flagged bars went on to beat the index, which is evidence against acting on the warning.'}`,
     };
   }
 
   return {
     state: edge > 0 ? 'positive' : 'negative',
     text: sign,
-    detail: measured,
+    detail: `${measured}\n\n${evidence}`,
   };
 }
 
@@ -266,7 +307,7 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
         ? [`nse_bhavcopy is missing ${ctx.calendarGaps.length} session(s) the index traded (${ctx.calendarGaps.join(', ')}). Horizons use the merged calendar so spacing stays right; firings entering or exiting on those dates are unresolved.`]
         : []),
       'Excess is over NIFTY 50. Raw return is shown too, but in a rising market it flatters every signal.',
-      'Firings overlap: many symbols fire on the same day for the same market-wide reason, so n overstates how much independent evidence there is.',
+      'Firings overlap: many symbols fire on the same day for the same market-wide reason, and firings days apart share most of a 10-session path, so n overstates how much independent evidence there is. Badges therefore group firings into independent 10-session windows and sign-test the median on those; a result a fair coin would produce more than 5% of the time shows as "within noise", in grey, with its number still shown.',
       'Entry at the firing day close. Net long-holding returns assume 10 bps fees and 5 bps slippage per side, illustratively; these are not actual broker charges. Adverse moves use subsequent daily lows. Missing lows are unresolved.',
       'Rule versions and recorded/reconstructed sources are measured separately. Legacy rows have unknown rule versions and inputs. A floor of ₹1 crore median daily turnover applies to price detectors.',
       '`reconstructed` signals were recomputed from stored OHLC after the fact — faithful, since bhavcopy is not revised and the detectors are causal, but weaker evidence than `recorded`.',
