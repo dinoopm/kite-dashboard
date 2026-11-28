@@ -60,3 +60,7 @@ backend/data/health/
 # Same-dates stock-universe baseline and its bhavcopy cache; re-derivable from
 # nse_bhavcopy (see signals/universeBaseline.js).
 backend/data/universe-baseline/
+
+# Cache of NSE's public daily index-close files (see indexVolume.js); rebuilt
+# from the archive on demand, so never backed up or committed.
+backend/data/nse-index-eod/

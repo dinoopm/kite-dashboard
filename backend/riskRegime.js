@@ -322,4 +322,6 @@ async function riskRegime({ now = new Date() } = {}) {
   };
 }
 
-module.exports = { riskRegime, indiaNoteFor, scoreRegime, roundKeepingSide, regimeHistory, regimeRuns, sinceFor, sessionComplete, usSessionOpen, readStillFresh, READ_MAX_AGE_MS, RULES, RULE_VERSION };
+// `band` is exported for indiaMoneyFlow.js, which scores its gauges the same
+// way; exporting it changes nothing that RULE_VERSION fingerprints.
+module.exports = { riskRegime, indiaNoteFor, scoreRegime, band, roundKeepingSide, regimeHistory, regimeRuns, sinceFor, sessionComplete, usSessionOpen, readStillFresh, READ_MAX_AGE_MS, RULES, RULE_VERSION };

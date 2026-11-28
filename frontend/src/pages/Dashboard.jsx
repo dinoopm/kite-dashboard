@@ -5,6 +5,7 @@ import VixWidget from '../components/VixWidget'
 import { fmtDate } from '../lib/formatDate'
 import MacroWidget from '../components/MacroWidget'
 import RiskRegimePanel from '../components/RiskRegimePanel'
+import IndiaMoneyFlowPanel from '../components/IndiaMoneyFlowPanel'
 import EyeIcon from '../components/EyeIcon'
 import TradingDayStrip from '../components/TradingDayStrip'
 import useTradingDayHistory from '../hooks/useTradingDayHistory'
@@ -261,7 +262,10 @@ function Dashboard() {
         </div>
       )}
 
-      {/* Risk-on / risk-off — is money flowing into bonds or stocks? */}
+      {/* Risk-on / risk-off — is money flowing toward risk or safety? India
+          first (this is an Indian dashboard, and the NIFTY cards follow),
+          then the US. */}
+      <IndiaMoneyFlowPanel />
       <RiskRegimePanel />
 
       {/* Major Indices */}

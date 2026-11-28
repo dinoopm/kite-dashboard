@@ -5986,6 +5986,27 @@ app.get('/api/risk-regime', async (req, res) => {
   }
 });
 
+// India money flow: the same question for Indian markets, on NSE's index
+// archive and the rupee — see backend/indiaMoneyFlow.js. Settled closes only,
+// so it changes once a day; a read is served for half an hour, and concurrent
+// requests share one read (each may ask NSE's archive for a missing file).
+let indiaFlowCache = { data: null, ts: 0 };
+let indiaFlowInFlight = null;
+app.get('/api/india-money-flow', async (req, res) => {
+  const flow = require('./indiaMoneyFlow');
+  if (indiaFlowCache.data && Date.now() - indiaFlowCache.ts < flow.READ_MAX_AGE_MS) {
+    return res.json({ ...indiaFlowCache.data, cached: true });
+  }
+  try {
+    indiaFlowInFlight = indiaFlowInFlight || flow.indiaMoneyFlow().finally(() => { indiaFlowInFlight = null; });
+    const data = await indiaFlowInFlight;
+    indiaFlowCache = { data, ts: Date.now() };
+    res.json(data);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 // ─── RRG rotation track record (US) ──────────────────────────────────────────
 // Whether a sector entering an RRG quadrant went on to beat or lag SPY —
 // reconstructed from history and, separately, recorded weekly. See

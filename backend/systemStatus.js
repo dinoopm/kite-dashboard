@@ -37,6 +37,7 @@ const JOBS = {
   usPicks:        { label: 'US picks snapshot',           quietHours: 6 },
   usRiskSeverity: { label: 'US risk severity recording',  quietHours: 6 },
   riskRegime:     { label: 'Money Flow recording',        quietHours: 30 },
+  indiaMoneyFlow: { label: 'India Money Flow recording',  quietHours: 30 },
   rrgRotation:    { label: 'RRG entry recording',         quietHours: 30 },
   backup:         { label: 'Market data backup (job)',    quietHours: 30 },
 };

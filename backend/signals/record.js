@@ -263,24 +263,53 @@ async function recordUsRiskFlags(snapshot, { db = supabase, now = () => new Date
  */
 async function recordRiskRegime(snapshot, { db = supabase, now = () => new Date() } = {}) {
   const settled = snapshot?.settled;
+  return recordRegimeTransition(snapshot, {
+    signal: 'risk_regime', symbol: 'SPY', market: 'US', db, now,
+    readings: settled && { yield: settled.yield, yield1mo: settled.yield1mo, spyTlt1mo: settled.spyTlt1mo, hygLqd1mo: settled.hygLqd1mo },
+    source: 'Yahoo daily closes — ^TNX, SPY, TLT, HYG, LQD',
+  });
+}
+
+/**
+ * India money flow (indiaMoneyFlow.js): the same transition record, anchored
+ * on NIFTY 50. One difference, on purpose: a session's transition may only be
+ * written before the NEXT NSE open (`deadline`, 09:15 IST of the following
+ * weekday). Past it, part of the outcome exists, and a row labelled recorded
+ * would know some of its own answer — the session is left to the replay, as
+ * the RRG recorder leaves a missed week. The US recorder gets the same
+ * guarantee from its schedule; this one runs overnight in India, where a Mac
+ * that slept through the night would otherwise write the evening's word the
+ * next afternoon.
+ */
+async function recordIndiaRiskRegime(snapshot, { deadline, db = supabase, now = () => new Date() } = {}) {
+  const settled = snapshot?.settled;
+  if (deadline && settled?.date && now().getTime() >= new Date(deadline).getTime()) {
+    return { saved: 0, skipped: 'past the next NSE open — left to the replay', sessionDate: settled.date };
+  }
+  return recordRegimeTransition(snapshot, {
+    signal: 'india_risk_regime', symbol: 'NIFTY 50', market: 'IN', db, now,
+    readings: settled && { stocksGilts1mo: settled.stocksGilts1mo, smallcap1mo: settled.smallcap1mo, rupee1mo: settled.rupee1mo, usdInr: settled.usdInr },
+    source: 'NSE ind_close_all archive — NIFTY 50, NIFTY SMALLCAP 250, NIFTY 10 yr Benchmark G-Sec (clean price); Yahoo INR=X, prior London close',
+  });
+}
+
+/** The shared core of both money-flow recorders: one row per change of verdict, keyed on the session. */
+async function recordRegimeTransition(snapshot, { signal, symbol, market, readings, source, db, now }) {
+  const settled = snapshot?.settled;
   if (!settled?.date || !settled.label) return { saved: 0, skipped: 'no settled session' };
-  const name = `risk_regime@${snapshot.ruleVersion}`;
+  const name = `${signal}@${snapshot.ruleVersion}`;
   const { data, error } = await db.from('signal_emissions').select('snap_date,meta')
-    .eq('signal', name).eq('symbol', 'SPY').order('snap_date', { ascending: false }).limit(1);
-  if (error) throw new Error('Risk regime recording lookup failed');
+    .eq('signal', name).eq('symbol', symbol).order('snap_date', { ascending: false }).limit(1);
+  if (error) throw new Error(`${signal} recording lookup failed`);
   const previous = data?.[0];
   if (previous?.snap_date > settled.date) return { saved: 0, skipped: 'older session' };
   if (previous?.meta?.verdict === settled.label) return { saved: 0, skipped: 'same verdict; no transition' };
   const captured = now().toISOString();
-  const row = versionEmission({ signal: 'risk_regime', symbol: 'SPY', snap_date: settled.date, source: 'recorded',
-    meta: { market: 'US', verdict: settled.label, priorVerdict: previous?.meta?.verdict || null, score: settled.score, asOf: settled.date, capturedAt: captured } },
-    snapshot.ruleVersion, {
-      readings: { yield: settled.yield, yield1mo: settled.yield1mo, spyTlt1mo: settled.spyTlt1mo, hygLqd1mo: settled.hygLqd1mo },
-      scores: settled.scores, rules: snapshot.rules,
-      source: 'Yahoo daily closes — ^TNX, SPY, TLT, HYG, LQD', availableAt: captured,
-    });
+  const row = versionEmission({ signal, symbol, snap_date: settled.date, source: 'recorded',
+    meta: { market, verdict: settled.label, priorVerdict: previous?.meta?.verdict || null, score: settled.score, asOf: settled.date, capturedAt: captured } },
+    snapshot.ruleVersion, { readings, scores: settled.scores, rules: snapshot.rules, source, availableAt: captured });
   const written = await db.from('signal_emissions').upsert([row], { onConflict: 'signal,snap_date,symbol', ignoreDuplicates: true }).select('signal');
-  if (written.error) throw new Error('Risk regime transition could not be recorded');
+  if (written.error) throw new Error(`${signal} transition could not be recorded`);
   return { saved: written.data?.length || 0, verdict: settled.label, priorVerdict: previous?.meta?.verdict || null, sessionDate: settled.date };
 }
 
@@ -319,4 +348,4 @@ async function recordAll({ fromDate = null } = {}) {
   return { price, picks, highs, fromDate, recordedAt: new Date().toISOString() };
 }
 
-module.exports = { recordRrgEntries, recordRiskRegime, recordUsRiskFlags, recordUsRiskSeverity, recordAll, recordPriceSignals, recordPickSignals, record52wHighs, loadCandles, PRICE_RULE_VERSION, MIN_MEDIAN_TURNOVER_LACS };
+module.exports = { recordRrgEntries, recordRiskRegime, recordIndiaRiskRegime, recordUsRiskFlags, recordUsRiskSeverity, recordAll, recordPriceSignals, recordPickSignals, record52wHighs, loadCandles, PRICE_RULE_VERSION, MIN_MEDIAN_TURNOVER_LACS };
