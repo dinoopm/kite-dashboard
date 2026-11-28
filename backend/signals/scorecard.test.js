@@ -41,6 +41,7 @@ test('scores versions and evidence sources separately without broker or database
   const result = await runSignalScorecard({
     fetchRows: async () => emissions,
     context: async () => ({ seriesBySymbol: { A: bars }, calendar: bars.map(bar => bar.date), calendarGaps: [], benchmark: bars, benchmarkSymbol: 'FIXTURE' }),
+    baseline: () => null,
   });
   const groups = result.signals.filter(signal => signal.signal === 'breakout_20d');
   assert.equal(groups.length, 3);
@@ -184,11 +185,147 @@ describe('headline', () => {
   });
 });
 
+// With eight months of bhavcopy, "vs NIFTY 50" mostly records when a signal
+// fired: the typical liquid stock beat NIFTY 50 by ~3% over ten sessions in
+// April and lagged it by ~5% in October. These hold that the colour is read
+// off the difference from the typical stock on the same dates, while the
+// number stays excess over NIFTY 50.
+describe('headline against the same-dates baseline', () => {
+  const B = { floorLacs: 100 };
+  const withBase = (over) => rows({ '10d': { n: 8168, unresolved: 0, medianExcessPct: -4.49, windows: CLEAR_LAG, ...over } });
+  // scoreSignal's shape for the baseline block; present() turns it into the
+  // row fields the headline reads.
+  const base = (medianPct, medianDiffPct, windows, extra = {}) =>
+    ({ baseline: { n: 8168, missing: 0, medianPct, medianDiffPct, windows, ...extra } });
+
+  test('a signal that only matched the typical stock stays grey, though it lagged NIFTY 50 in every window', () => {
+    // Without the baseline the same row is a clear, red lag.
+    assert.equal(headline(withBase({}), { benchmarkLabel: 'NIFTY 50' }).state, 'negative');
+    const h = headline(withBase(base(-4.86, -0.57, win(8, 9))), { benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(h.state, 'noise');
+    assert.equal(h.text, '-4.49% vs NIFTY 50 over 10d; typical stock same dates -4.86% (n=8168) — within noise');
+    assert.match(h.detail, /median of every NSE EQ stock with at least ₹1 crore median daily turnover — did -4\.86% against NIFTY 50/);
+    assert.match(h.detail, /median difference was -0\.57%/);
+    assert.match(h.detail, /8 beat the typical stock and 9 lagged/);
+    assert.match(h.detail, /most of the -4\.49% against NIFTY 50 is what any stock did on those dates/);
+  });
+
+  test('timing is only blamed when the baseline explains more than the difference does', () => {
+    // picks_top10 on 2026-11-28: -3.25% vs NIFTY 50, typical stock -0.61%,
+    // difference -1.66% on 2 of 10 windows. Grey, but not "just timing".
+    const h = headline(withBase({ medianExcessPct: -3.25, ...base(-0.61, -1.66, win(2, 8)) }), { benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(h.state, 'noise');
+    assert.doesNotMatch(h.detail, /what any stock did/);
+  });
+
+  test('one that beat the typical stock across enough windows takes its colour, with its NIFTY 50 number unchanged', () => {
+    const h = headline(withBase(base(-4.86, 1.38, CLEAR_BEAT)), { benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(h.state, 'positive');
+    assert.equal(h.text, '-4.49% vs NIFTY 50 over 10d; typical stock same dates -4.86% (n=8168)');
+    assert.match(h.detail, /The colour is this difference, not the -4\.49% against NIFTY 50/);
+  });
+
+  test('one that lagged the typical stock across enough windows is red, even above NIFTY 50', () => {
+    const h = headline(withBase({ medianExcessPct: 2.1, windows: CLEAR_BEAT, ...base(3.5, -1.2, CLEAR_LAG) }), { benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(h.state, 'negative');
+    assert.match(h.text, /^\+2\.1% vs NIFTY 50/);
+  });
+
+  test('a warning is held to the typical stock too', () => {
+    const held = headline(withBase(base(-3, -1.1, CLEAR_LAG)), { direction: 'bearish', benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(held.state, 'held');
+    assert.match(held.text, /— warning held$/);
+    // Lagged NIFTY 50 clearly, matched the typical stock: no verdict.
+    const none = headline(withBase(base(-4.4, -0.1, win(9, 8))), { direction: 'bearish', benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(none.state, 'noise');
+    assert.match(none.detail, /neither held nor was refuted/);
+  });
+
+  test('too few firings with a baseline is too few to judge', () => {
+    const h = headline(withBase(base(-4.86, 2, CLEAR_BEAT, { n: 12, missing: 8156 })), { benchmarkLabel: 'NIFTY 50', baseline: B });
+    assert.equal(h.state, 'thin');
+    assert.match(h.text, /same-dates baseline for only 12$/);
+    assert.match(h.detail, /8156 resolved firings fall on dates the baseline has not reached yet/);
+  });
+
+  test('present carries the baseline through, its window test unrounded, and nulls without one', () => {
+    const [r] = present({ '10d': { n: 30, unresolved: 0, medianExcessPct: -1, baseline: { n: 30, missing: 2, medianPct: -1.23456, medianDiffPct: 0.23456, windows: win(13, 4) } } });
+    assert.equal(r.baselineMedianExcessPct, -1.23);
+    assert.equal(r.vsBaselinePct, 0.23);
+    assert.equal(r.baselineN, 30);
+    assert.equal(r.baselineMissing, 2);
+    assert.equal(r.baselineWindows.pValue, signTestPValue(13, 17));
+    const [none] = present({ '10d': { n: 30, unresolved: 0, medianExcessPct: -1 } });
+    assert.equal(none.baselineN, null);
+    assert.equal(none.baselineMedianExcessPct, null);
+  });
+});
+
+// The whole path — universe series built by the daily job's own arithmetic,
+// then the scorecard — on a synthetic market where NIFTY 50 rises 0.2% a
+// session and the typical stock 0.05%, so every stock lags NIFTY 50.
+describe('same-dates baseline, end to end', () => {
+  const { buildUniverseSeries, LABEL, DIFF_LABEL } = require('./universeBaseline');
+  const N = 320;
+  const dates = Array.from({ length: N }, (_, i) => new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10));
+  const bench = dates.map((date, i) => ({ date, close: 1000 * 1.002 ** i }));
+  const typical = (i) => 100 * 1.0005 ** i;
+  const rowsByDate = Object.fromEntries(dates.map((d, i) => [d, [['U1', 100 * 1.0004 ** i, 500], ['U2', typical(i), 500], ['U3', 100 * 1.0006 ** i, 500]]]));
+  const series = buildUniverseSeries({ rowsByDate, calendar: dates, benchmark: bench });
+  const bars = (fn) => dates.map((date, i) => ({ date, close: fn(i), high: fn(i), low: fn(i) }));
+  const seriesBySymbol = {
+    // The typical stock, nudged ±0.2% in alternate fortnights: half its
+    // windows a little ahead of it, half a little behind.
+    MATCH: bars(i => typical(i) * (Math.floor(i / 10) % 2 ? 1.002 : 0.998)),
+    // Twice the typical stock's drift: ahead of it every window, still well
+    // behind NIFTY 50.
+    BEAT: bars(i => 100 * 1.001 ** i),
+  };
+  const firings = (signal, symbol) => Array.from({ length: 31 }, (_, k) => ({ signal, symbol, date: dates[k * 10], source: 'reconstructed', ruleVersion: 'v-test' }));
+  const emissions = [...firings('breakout_20d', 'MATCH'), ...firings('ma_cross_up', 'BEAT')];
+  const run = (baseline) => runSignalScorecard({
+    fetchRows: async () => emissions,
+    context: async () => ({ seriesBySymbol, calendar: dates, calendarGaps: [], benchmark: bench, benchmarkSymbol: '^NSEI' }),
+    baseline,
+  });
+  const baseline = () => ({ series, floorLacs: 100, bhavLast: dates.at(-1), label: LABEL, diffLabel: DIFF_LABEL });
+  const entry = (r, s) => r.signals.find(x => x.signal === s);
+
+  test('a signal that only matched the typical stock stays grey, though it lagged NIFTY 50', async () => {
+    const before = entry(await run(() => null), 'breakout_20d');
+    assert.equal(before.headline.state, 'negative');
+    const after = entry(await run(baseline), 'breakout_20d');
+    assert.equal(after.headline.state, 'noise');
+    assert.match(after.headline.text, /^-1\.\d+% vs NIFTY 50 over 10d; typical stock same dates -1\.\d+% \(n=31\) — within noise$/);
+    const mid = after.horizons.find(h => h.horizon === '10d');
+    assert.equal(mid.baselineN, 31);
+    assert.deepEqual([mid.baselineWindows.beat, mid.baselineWindows.lagged], [16, 15]);
+  });
+
+  test('one that beat the typical stock across enough windows takes its colour', async () => {
+    const after = entry(await run(baseline), 'ma_cross_up');
+    assert.equal(after.headline.state, 'positive');
+    assert.match(after.headline.text, /^-\d\.\d+% vs NIFTY 50 over 10d; typical stock same dates -\d\.\d+% \(n=31\)$/);
+    const mid = after.horizons.find(h => h.horizon === '10d');
+    assert.ok(mid.medianExcessPct < 0 && mid.vsBaselinePct > 0.4);
+    assert.equal(mid.baselineWindows.beat, 31);
+  });
+
+  test('the payload says what the baseline is, or that it is missing', async () => {
+    const r = await run(baseline);
+    assert.equal(r.params.baseline.label, LABEL);
+    assert.ok(r.caveats.some(c => /compared with the typical liquid stock on its own date/.test(c)));
+    const none = await run(() => null);
+    assert.equal(none.params.baseline, null);
+    assert.ok(none.caveats.some(c => /same-dates baseline .* is not available/.test(c)));
+  });
+});
+
 
 test('US market severity emissions stay unvalidated and are never scored on an Indian calendar', async () => {
   const { runSignalScorecard } = require('./scorecard');
   let contextCalls = 0;
-  const result = await runSignalScorecard({ fetchRows: async () => [{ signal: 'us_risk_severity', date: '2026-10-27', symbol: 'SPY', source: 'recorded', ruleVersion: 'v1' }], context: async () => { contextCalls++; throw Error('Must not use NIFTY'); } });
+  const result = await runSignalScorecard({ fetchRows: async () => [{ signal: 'us_risk_severity', date: '2026-10-27', symbol: 'SPY', source: 'recorded', ruleVersion: 'v1' }], context: async () => { contextCalls++; throw Error('Must not use NIFTY'); }, baseline: () => null });
   assert.equal(contextCalls, 0);
   const entry = result.signals.find(s => s.signal === 'us_risk_severity');
   assert.equal(entry.headline.state, 'unscoreable');

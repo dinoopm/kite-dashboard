@@ -56,3 +56,7 @@ backend/data/cnn-fear-greed/
 
 # Job and scorecard outcomes read by the status page (see healthLog.js).
 backend/data/health/
+
+# Same-dates stock-universe baseline and its bhavcopy cache; re-derivable from
+# nse_bhavcopy (see signals/universeBaseline.js).
+backend/data/universe-baseline/

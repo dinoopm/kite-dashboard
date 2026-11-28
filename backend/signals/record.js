@@ -319,4 +319,4 @@ async function recordAll({ fromDate = null } = {}) {
   return { price, picks, highs, fromDate, recordedAt: new Date().toISOString() };
 }
 
-module.exports = { recordRrgEntries, recordRiskRegime, recordUsRiskFlags, recordUsRiskSeverity, recordAll, recordPriceSignals, recordPickSignals, record52wHighs, loadCandles, PRICE_RULE_VERSION };
+module.exports = { recordRrgEntries, recordRiskRegime, recordUsRiskFlags, recordUsRiskSeverity, recordAll, recordPriceSignals, recordPickSignals, record52wHighs, loadCandles, PRICE_RULE_VERSION, MIN_MEDIAN_TURNOVER_LACS };

@@ -32,6 +32,7 @@ const HOUR = 3600 * 1000;
 const JOBS = {
   picks:          { label: 'Indian picks snapshot',       quietHours: 6 },
   emissions:      { label: 'Indian signal recording',     quietHours: 6 },
+  universeBaseline: { label: 'Indian stock-universe baseline', quietHours: 6 },
   macro:          { label: 'US macro regime',             quietHours: 6 },
   usPicks:        { label: 'US picks snapshot',           quietHours: 6 },
   usRiskSeverity: { label: 'US risk severity recording',  quietHours: 6 },

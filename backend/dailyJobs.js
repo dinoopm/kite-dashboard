@@ -296,7 +296,7 @@ async function runDailyJobs({ force = false, privateOnly = false } = {}) {
 }
 
 async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
-  const out = { ranAt: new Date().toISOString(), picks: null, emissions: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
+  const out = { ranAt: new Date().toISOString(), picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
 
   // Trades first, and on EVERY tick rather than once a day. Kite exposes only
   // the CURRENT day's fills, so a day this does not run is a day whose trades
@@ -362,6 +362,21 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   } catch (err) {
     out.emissions = { error: err.message };
     console.error('[daily] signal recording failed (will retry next tick):', err.message);
+  }
+
+  // The same-dates baseline the Indian scorecard compares every stock signal
+  // with: the median liquid stock's excess over NIFTY 50, per session
+  // (signals/universeBaseline.js). Here and not in the request path because
+  // its first build reads all of nse_bhavcopy; after that it reads only the
+  // sessions it has not seen, and a one-row probe skips it until bhavcopy
+  // advances.
+  try {
+    const r = await require('./signals/universeBaseline').runUniverseBaseline({ force, log: (m) => console.log(m) });
+    out.universeBaseline = r;
+    if (!r.skipped) console.log(`[daily] universe baseline through ${r.sessionDate}: ${r.sessions} sessions, ${r.liquid} liquid stocks on the last`);
+  } catch (err) {
+    out.universeBaseline = { error: err.message };
+    console.warn('[daily] universe baseline failed (will retry next tick):', err.message);
   }
 
   } // Market recording runs once in the gateway, independent of Kite sessions.

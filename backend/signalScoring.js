@@ -177,8 +177,11 @@ function distinguishable(windows, edge) {
  * @param {Object} [opts]
  * @param {number[]} [opts.horizons]   forward windows in trading days
  * @param {Array<{date,close}>} [opts.benchmark]  series to measure excess against
+ * @param {Object<string, Object>} [opts.baselineByDate]  date → { '10d': {
+ *          medianExcessPct } … }: what a pick with no skill scored over the
+ *          same window, in the same excess terms (signals/universeBaseline).
  * @returns {Object} per-horizon stats: { n, hitRate, medianPct, meanPct,
- *          medianExcessPct, hitRateExcess, unresolved, windows }
+ *          medianExcessPct, hitRateExcess, unresolved, windows, baseline }
  *
  * `windows` is the independent-window sign test above, on the excess figures.
  * It needs the benchmark to be laid on the same calendar as the series (both
@@ -188,16 +191,31 @@ function distinguishable(windows, edge) {
  * `hitRate` is the fraction that rose; `hitRateExcess` the fraction that beat
  * the benchmark. When a benchmark is supplied the excess figures are the ones
  * worth reading.
+ *
+ * `baseline` (only when baselineByDate is given) holds the zero-skill line:
+ * `medianPct`, the median of the baseline over each firing's own date — so a
+ * date that fired fifty times counts fifty times, as it does in the signal's
+ * own median — and the per-firing difference (firing excess minus the
+ * baseline on that date): its median and its window sign test. The
+ * difference is taken BEFORE windowing, so a firing is only ever compared
+ * with its own weeks, never with the period as a whole; that is what removes
+ * "when it fired" from the answer. `missing` counts resolved firings whose
+ * date the baseline has no value for (it runs a session behind, at worst);
+ * they are left out of the comparison, not scored as matching it.
  */
 function scoreSignal(emissions, seriesBySymbol, opts = {}) {
   const horizons = opts.horizons || [5, 22];
   const benchmark = opts.benchmark || null;
+  const baselineByDate = opts.baselineByDate || null;
   const out = {};
 
   for (const h of horizons) {
     const raw = [];
     const excess = [];
     const placed = [];  // { pos, excess } for the window test
+    const baseline = [];      // the zero-skill excess on each firing's date
+    const vsBaseline = [];    // { pos, excess: firing excess − that }
+    let baselineMissing = 0;
     const net = [];
     const adverse = [];
     let adverseUnresolved = 0;
@@ -221,7 +239,15 @@ function scoreSignal(emissions, seriesBySymbol, opts = {}) {
         const bR = bIdx >= 0 ? forwardReturn(benchmark, bIdx, h) : null;
         // Only count excess when the benchmark resolves over the same window,
         // otherwise the comparison is against nothing.
-        if (bR != null) { excess.push(r - bR); placed.push({ pos: bIdx, excess: r - bR }); }
+        if (bR != null) {
+          excess.push(r - bR);
+          placed.push({ pos: bIdx, excess: r - bR });
+          if (baselineByDate) {
+            const b = baselineByDate[String(e.date).slice(0, 10)]?.[`${h}d`]?.medianExcessPct;
+            if (Number.isFinite(b)) { baseline.push(b); vsBaseline.push({ pos: bIdx, excess: r - bR - b }); }
+            else baselineMissing++;
+          }
+        }
       }
     }
 
@@ -236,6 +262,13 @@ function scoreSignal(emissions, seriesBySymbol, opts = {}) {
       hitRateExcess: excess.length ? excess.filter(r => r > 0).length / excess.length : null,
       nExcess: excess.length,
       windows: windowSignTest(placed, h),
+      baseline: baselineByDate ? {
+        n: baseline.length,
+        missing: baselineMissing,
+        medianPct: median(baseline),
+        medianDiffPct: median(vsBaseline.map(o => o.excess)),
+        windows: windowSignTest(vsBaseline, h),
+      } : null,
       nNet: net.length,
       medianNetPct: median(net),
       meanNetPct: mean(net),
@@ -264,6 +297,14 @@ function summarise(stat, { minN = 20 } = {}) {
   if (edge == null) return `n=${stat.n}, median ${stat.medianPct.toFixed(2)}% (no benchmark)`;
   const dir = edge > 0 ? 'beat' : 'lagged';
   const said = `n=${stat.n}, median ${dir} benchmark by ${Math.abs(edge).toFixed(2)}%`;
+  // With a zero-skill baseline the verdict, like the badge, is about the
+  // difference from it: the excess alone mostly says when the signal fired.
+  const b = stat.baseline;
+  if (b) {
+    if (b.n < minN) return `${said}; same-dates baseline for only ${b.n} — too few to judge`;
+    const vs = `${said}; typical stock same dates ${b.medianPct.toFixed(2)}%, median difference ${b.medianDiffPct > 0 ? '+' : ''}${b.medianDiffPct.toFixed(2)}%`;
+    return distinguishable(b.windows, b.medianDiffPct) ? vs : `${vs} — within noise (${b.windows.n} independent windows)`;
+  }
   // Same rule as the badge: a direction is only named when it stands apart
   // from noise. Stats without a window test (built elsewhere) are not tested,
   // and say so rather than borrowing a verdict.

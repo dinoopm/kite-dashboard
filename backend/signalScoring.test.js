@@ -244,6 +244,61 @@ describe('scoreSignal window test', () => {
   });
 });
 
+describe('scoreSignal same-dates baseline', () => {
+  const N = 220;
+  const cal = (step, base = 100) => Array.from({ length: N }, (_, i) => ({ date: `d${String(i).padStart(3, '0')}`, close: +(base * Math.pow(1 + step, i)).toFixed(6) }));
+  const bench = cal(0.001, 1000);
+  const slow = cal(0.0002);   // lags the benchmark on every window
+  const fr = (s, i, h) => (s[i + h].close / s[i].close - 1) * 100;
+  const excess = (s, i, h) => fr(s, i, h) - fr(bench, i, h);
+
+  test('the baseline is read on each firing\'s own date, and the difference is per firing', () => {
+    // Two firings on d000, one on d050. The typical stock on d000 did exactly
+    // what SLOW did; on d050 it did 1 point better.
+    const baselineByDate = {
+      d000: { '10d': { medianExcessPct: excess(slow, 0, 10) } },
+      d050: { '10d': { medianExcessPct: excess(slow, 50, 10) + 1 } },
+    };
+    const emissions = [{ symbol: 'SLOW', date: 'd000' }, { symbol: 'SLOW', date: 'd000' }, { symbol: 'SLOW', date: 'd050' }];
+    const s = scoreSignal(emissions, { SLOW: slow }, { horizons: [10], benchmark: bench, baselineByDate });
+    const b = s['10d'].baseline;
+    assert.equal(b.n, 3);
+    assert.equal(b.missing, 0);
+    // d000 counts twice, as it does in the signal's own median.
+    assert.ok(Math.abs(b.medianPct - excess(slow, 0, 10)) < 1e-9);
+    assert.ok(Math.abs(b.medianDiffPct) < 1e-9);  // [0, 0, −1]
+    assert.equal(b.windows.n, 2);
+  });
+
+  test('a firing on a date the baseline has not reached is counted, not compared', () => {
+    const s = scoreSignal([{ symbol: 'SLOW', date: 'd000' }, { symbol: 'SLOW', date: 'd100' }], { SLOW: slow },
+      { horizons: [10], benchmark: bench, baselineByDate: { d000: { '10d': { medianExcessPct: 0 } } } });
+    assert.equal(s['10d'].baseline.n, 1);
+    assert.equal(s['10d'].baseline.missing, 1);
+    assert.equal(s['10d'].nExcess, 2);
+  });
+
+  test('lagging the benchmark everywhere, but beating the typical stock everywhere, is distinguishable on the difference', () => {
+    const emissions = Array.from({ length: 20 }, (_, i) => ({ symbol: 'SLOW', date: `d${String(i * 10).padStart(3, '0')}` }));
+    // The typical stock did half a point worse than SLOW on every date.
+    const baselineByDate = Object.fromEntries(emissions.map(e => {
+      const i = Number(e.date.slice(1));
+      return [e.date, { '10d': { medianExcessPct: excess(slow, i, 10) - 0.5 } }];
+    }));
+    const s = scoreSignal(emissions, { SLOW: slow }, { horizons: [10], benchmark: bench, baselineByDate });
+    assert.ok(s['10d'].medianExcessPct < 0);
+    assert.equal(s['10d'].windows.lagged, 20);
+    assert.equal(s['10d'].baseline.windows.beat, 20);
+    assert.equal(distinguishable(s['10d'].baseline.windows, s['10d'].baseline.medianDiffPct), true);
+    assert.ok(Math.abs(s['10d'].baseline.medianDiffPct - 0.5) < 1e-9);
+  });
+
+  test('without a baseline there is no baseline block', () => {
+    const s = scoreSignal([{ symbol: 'SLOW', date: 'd000' }], { SLOW: slow }, { horizons: [10], benchmark: bench });
+    assert.equal(s['10d'].baseline, null);
+  });
+});
+
 describe('summarise', () => {
   test('refuses to call a result on a small sample', () => {
     assert.match(summarise({ n: 7, medianPct: 5, medianExcessPct: 3 }), /too few/);
@@ -268,5 +323,14 @@ describe('summarise', () => {
     assert.match(summarise({ n: 330, medianPct: 1, medianExcessPct: 0.08, windows: windows(9, 8) }), /within noise \(17 independent windows\)/);
     assert.doesNotMatch(summarise({ n: 330, medianPct: 1, medianExcessPct: 0.9, windows: windows(15, 2) }), /noise|not tested/);
     assert.match(summarise({ n: 40, medianPct: 1, medianExcessPct: 2.5 }), /independence not tested/);
+  });
+
+  test('with a baseline, the verdict is about the difference from it', () => {
+    const windows = (beat, lagged) => ({ n: beat + lagged, beat, lagged, flat: 0, pValue: signTestPValue(beat, beat + lagged) });
+    const lagNifty = { n: 300, medianPct: -2, medianExcessPct: -4.49, windows: windows(1, 16) };
+    assert.match(summarise({ ...lagNifty, baseline: { n: 300, medianPct: -4.86, medianDiffPct: -0.57, windows: windows(8, 9) } }),
+      /lagged benchmark by 4\.49%; typical stock same dates -4\.86%, median difference -0\.57% — within noise \(17 independent windows\)/);
+    assert.doesNotMatch(summarise({ ...lagNifty, baseline: { n: 300, medianPct: -4.86, medianDiffPct: 0.9, windows: windows(15, 2) } }), /noise/);
+    assert.match(summarise({ ...lagNifty, baseline: { n: 5, medianPct: -4.86, medianDiffPct: 0.9, windows: windows(5, 0) } }), /baseline for only 5 — too few/);
   });
 });

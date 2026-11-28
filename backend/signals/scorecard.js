@@ -21,6 +21,7 @@ const { createClient } = require('../auth/database');
 const { PRICE_RULE_VERSION } = require('./ruleVersions');
 const { fetchAllKeyset, buildMarketContext } = require('./marketSeries');
 const { ALL_SIGNALS, PRICE_SIGNALS, BLOCKED_SIGNALS, signalMeta } = require('./registry');
+const { loadUniverseBaseline } = require('./universeBaseline');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
@@ -112,6 +113,15 @@ function present(stats) {
     // Not rounded: headline() compares pValue with NOISE_ALPHA, and rounding
     // first could carry a 0.0504 across the line.
     windows: s.windows || null,
+    // The zero-skill line (signals/universeBaseline): the typical liquid
+    // stock's excess on each firing's own date, and the median per-firing
+    // difference from it. Null when the scorer was given no baseline.
+    baselineMedianExcessPct: pct(s.baseline?.medianPct),
+    vsBaselinePct: pct(s.baseline?.medianDiffPct),
+    baselineN: s.baseline ? s.baseline.n : null,
+    baselineMissing: s.baseline ? s.baseline.missing : null,
+    // Unrounded for the same reason as `windows`.
+    baselineWindows: s.baseline?.windows || null,
     nNet: s.nNet,
     medianNetPct: pct(s.medianNetPct),
     meanNetPct: pct(s.meanNetPct),
@@ -153,7 +163,7 @@ function windowEvidence(w, { n, benchmarkLabel, sessions }) {
  * bullish and bearish signals alike. +0.08% on 330 firings that fall in
  * seventeen windows is not a finding, and green would say it was.
  */
-function headline(rows, { source, blockedReason, direction = 'bullish', benchmarkLabel = 'NIFTY' } = {}) {
+function headline(rows, { source, blockedReason, direction = 'bullish', benchmarkLabel = 'NIFTY', baseline = null } = {}) {
   if (blockedReason) return { state: 'unscoreable', text: 'Cannot be scored yet', detail: blockedReason };
   const mid = rows.find(r => r.horizon === '10d') || rows[0];
   if (!mid || !mid.n) return { state: 'no-data', text: 'No resolved firings yet', detail: 'Nothing has fired long enough ago to have an outcome.' };
@@ -164,6 +174,7 @@ function headline(rows, { source, blockedReason, direction = 'bullish', benchmar
   const measured = `Median ${edge > 0 ? 'beat' : edge < 0 ? 'lagged' : 'matched'} the index${edge ? ` by ${Math.abs(edge)}%` : ''} over ${sessions} sessions across ${mid.n} resolved firings${source === 'reconstructed' ? ', reconstructed from stored prices' : ''}.`;
   const signed = `${edge > 0 ? '+' : ''}${edge}%`;
   const sign = `${signed} vs ${benchmarkLabel} over ${sessions}d (n=${mid.n})`;
+  if (mid.baselineN != null) return againstBaseline(mid, { direction, benchmarkLabel, baseline, sessions, measured, signed });
   const evidence = windowEvidence(mid.windows, { n: mid.n, benchmarkLabel, sessions });
 
   // The noise line, before direction: a warning is held to it exactly as a
@@ -204,8 +215,69 @@ function headline(rows, { source, blockedReason, direction = 'bullish', benchmar
   };
 }
 
+/**
+ * The headline when a same-dates baseline was measured (see headline above
+ * for the rest of the rules, which all still apply).
+ *
+ * The number on the badge stays excess over NIFTY 50; the COLOUR answers a
+ * different question — did the firings beat the typical liquid stock on
+ * their own dates? — the way indexThrust's badge colours against "any
+ * session". With eight months of bhavcopy and regimes swinging from +3% to
+ * −5% a fortnight, "vs NIFTY 50" mostly records when a signal fired; a pick
+ * with no skill at all scores the baseline, not zero. So the noise line and
+ * the direction are both read off the per-firing DIFFERENCE from the
+ * baseline, on its own independent windows: −4.5% vs NIFTY 50 beside a
+ * typical stock at −4.9% is a signal that did what any stock did, and it
+ * stays grey however far it lagged NIFTY 50.
+ */
+function againstBaseline(mid, { direction, benchmarkLabel, baseline, sessions, measured, signed }) {
+  const fmt = (x) => `${x > 0 ? '+' : ''}${x}%`;
+  const base = mid.baselineMedianExcessPct;
+  const diff = mid.vsBaselinePct;
+  const floor = baseline?.floorLacs ? `₹${+(baseline.floorLacs / 100).toFixed(2)} crore` : 'the detectors\' turnover floor';
+  const core = `${signed} vs ${benchmarkLabel} over ${sessions}d; typical stock same dates ${base == null ? '–' : fmt(base)} (n=${mid.n})`;
+  const missing = mid.baselineMissing
+    ? ` ${mid.baselineMissing} resolved firing${mid.baselineMissing === 1 ? ' falls on a date' : 's fall on dates'} the baseline has not reached yet, and ${mid.baselineMissing === 1 ? 'is' : 'are'} left out of this comparison.`
+    : '';
+  if (mid.baselineN < MIN_N) {
+    return {
+      state: 'thin',
+      text: `${signed} vs ${benchmarkLabel} over ${sessions}d (n=${mid.n}) — same-dates baseline for only ${mid.baselineN}`,
+      detail: `${measured}\n\nOnly ${mid.baselineN} of these firings can be compared with the typical stock on their own dates; ${MIN_N}+ are needed before a direction means anything.${missing}`,
+    };
+  }
+  const zeroSkill = `On the same dates the typical liquid stock — the median of every NSE EQ stock with at least ${floor} median daily turnover — did ${fmt(base)} against ${benchmarkLabel} over the same ${sessions} sessions. A pick with no skill at all scores that, not zero, so that is the line this signal has to clear. Firing by firing, against the typical stock on its own date, the median difference was ${fmt(diff)}.${missing}`;
+  const evidence = windowEvidence(mid.baselineWindows, { n: mid.baselineN, benchmarkLabel: 'the typical stock', sessions });
+  const lead = `${measured}\n\n${zeroSkill}\n\n${evidence}`;
+
+  if (!distinguishable(mid.baselineWindows, diff)) {
+    const w = mid.baselineWindows;
+    const few = w && w.n < 6
+      ? ` With ${w.n} independent window${w.n === 1 ? '' : 's'}, even every one agreeing would be something a coin does often.`
+      : '';
+    const reading = direction === 'bearish'
+      ? 'This signal claims weakness, and against the typical stock on the same dates the data cannot tell that claim apart from no claim at all: it neither held nor was refuted.'
+      : `Against the typical stock on the same dates, the ${fmt(diff)} cannot be told apart from no edge at all${Math.abs(base ?? 0) > Math.abs(diff ?? 0) ? `; most of the ${signed} against ${benchmarkLabel} is what any stock did on those dates` : ''}.`;
+    return { state: 'noise', text: `${core} — within noise`, detail: `${lead}${few}\n\n${reading}` };
+  }
+
+  if (direction === 'bearish') {
+    const held = diff < 0;
+    return {
+      state: held ? 'held' : 'refuted',
+      text: `${core} — warning ${held ? 'held' : 'did not hold'}`,
+      detail: `${lead}\n\nThis signal claims weakness, so lagging the typical stock on the same dates is the claim HOLDING and beating it is the claim being refuted. ${held ? 'It held over this sample.' : 'It did not hold: the flagged stocks went on to beat the typical stock, which is evidence against acting on the warning.'}`,
+    };
+  }
+  return {
+    state: diff > 0 ? 'positive' : 'negative',
+    text: core,
+    detail: `${lead}\n\nThe colour is this difference, not the ${signed} against ${benchmarkLabel}: ${diff > 0 ? 'the firings beat what a pick with no skill would have done on the same dates' : 'the firings did worse than a pick with no skill would have on the same dates'}.`,
+  };
+}
+
 /** Score every signal in the registry. */
-async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildMarketContext } = {}) {
+async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildMarketContext, baseline = loadUniverseBaseline } = {}) {
   // A market-wide US severity observation must never be scored against NIFTY.
   // Blocked entries remain visibly unvalidated in the registry output below.
   const all = (await fetchRows()).filter(row => {
@@ -246,7 +318,12 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
   const since = all.reduce((min, e) => (e.date < min ? e.date : min), all[0].date);
   const symbols = [...new Set(all.map(e => e.symbol))];
   const ctx = await context(symbols, since);
-  const opts = { horizons: HORIZONS, benchmark: ctx.benchmark, costModel: DEFAULT_COST_MODEL };
+  // The same-dates zero-skill line, written by the universeBaseline daily job.
+  // Absent (job not run yet), every badge falls back to the NIFTY 50 window
+  // test alone, and a caveat below says so.
+  let base = null;
+  try { base = baseline(); } catch { base = null; }
+  const opts = { horizons: HORIZONS, benchmark: ctx.benchmark, costModel: DEFAULT_COST_MODEL, baselineByDate: base?.series || null };
 
   for (const [key, emissions] of groups) {
     const [name, source, ruleVersion] = key.split('|');
@@ -267,7 +344,7 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
       lastFired: dates[dates.length - 1],
       direction: meta?.direction || 'bullish',
       horizons: rows,
-      headline: headline(rows, { source, direction: meta?.direction }),
+      headline: headline(rows, { source, direction: meta?.direction, benchmarkLabel: 'NIFTY 50', baseline: base }),
     });
   }
 
@@ -297,7 +374,10 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
   signals.sort((a, b) => b.firings - a.firings);
 
   return {
-    params: { horizons: HORIZONS, minN: MIN_N, benchmark: ctx.benchmarkSymbol, costModel: DEFAULT_COST_MODEL },
+    params: {
+      horizons: HORIZONS, minN: MIN_N, benchmark: ctx.benchmarkSymbol, costModel: DEFAULT_COST_MODEL,
+      baseline: base ? { label: base.label, diffLabel: base.diffLabel, floorLacs: base.floorLacs, through: base.bhavLast, generatedAt: base.generatedAt } : null,
+    },
     currentRuleVersions,
     period: { first: since, calendarSessions: ctx.calendar.length },
     calendarGaps: ctx.calendarGaps,
@@ -307,6 +387,9 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
         ? [`nse_bhavcopy is missing ${ctx.calendarGaps.length} session(s) the index traded (${ctx.calendarGaps.join(', ')}). Horizons use the merged calendar so spacing stays right; firings entering or exiting on those dates are unresolved.`]
         : []),
       'Excess is over NIFTY 50. Raw return is shown too, but in a rising market it flatters every signal.',
+      base
+        ? `Each firing is also compared with the typical liquid stock on its own date — the median excess over NIFTY 50 of every NSE EQ stock with at least ₹${+(base.floorLacs / 100).toFixed(2)} crore median daily turnover, over the same window. A pick with no skill scores that, not zero, and over a history this short (bhavcopy from 2026-04-02) "vs NIFTY 50" swings with the regime: the typical stock beat NIFTY 50 by about 3% over ten sessions in April and lagged it by about 5% in October. So the badge number is still excess over NIFTY 50, but its colour and its noise test are on the per-firing difference from the typical stock. Baseline built through ${base.bhavLast}.`
+        : 'The same-dates baseline (the typical liquid stock on each firing\'s own dates) is not available — the universe-baseline daily job has not written backend/data/universe-baseline/series.json yet — so badges are coloured on excess over NIFTY 50 alone, which over this short history mostly measures when a signal fired.',
       'Firings overlap: many symbols fire on the same day for the same market-wide reason, and firings days apart share most of a 10-session path, so n overstates how much independent evidence there is. Badges therefore group firings into independent 10-session windows and sign-test the median on those; a result a fair coin would produce more than 5% of the time shows as "within noise", in grey, with its number still shown.',
       'Entry at the firing day close. Net long-holding returns assume 10 bps fees and 5 bps slippage per side, illustratively; these are not actual broker charges. Adverse moves use subsequent daily lows. Missing lows are unresolved.',
       'Rule versions and recorded/reconstructed sources are measured separately. Legacy rows have unknown rule versions and inputs. A floor of ₹1 crore median daily turnover applies to price detectors.',

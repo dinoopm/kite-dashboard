@@ -39,7 +39,7 @@ export const STATUS_META = {
 const BENCHMARK_NAME = { '^NSEI': 'NIFTY 50', 'NSE:NIFTY 50': 'NIFTY 50' }
 const benchName = (b, fallback) => BENCHMARK_NAME[b] || b || fallback
 
-function row(entry, { market, benchmark, card }) {
+function row(entry, { market, benchmark, card, baseline = null }) {
   return {
     id: `${entry.signal}|${entry.source || ''}|${entry.ruleVersion || ''}`,
     signal: entry.signal,
@@ -58,6 +58,11 @@ function row(entry, { market, benchmark, card }) {
     headline: entry.headline,
     status: statusOf(entry.headline),
     benchmark, card,
+    // The zero-skill line a scorer measured beside the benchmark (India: the
+    // typical liquid stock on each firing's own dates). Labels only; the
+    // numbers are on each horizon. An entry may name its own (indexThrust's
+    // "any session"), otherwise the card's applies.
+    baseline: entry.baselineLabel ? { label: entry.baselineLabel, diffLabel: entry.baselineDiffLabel || null } : baseline,
     olderVersions: 0,
     versions: [],
     // true when the scorecard tracks a current rule version for this signal
@@ -109,8 +114,10 @@ export function mergeScorecards({ india, usPicks, rrg } = {}) {
   const rows = []
   if (india?.signals) {
     const benchmark = benchName(india.params?.benchmark, 'NIFTY 50')
+    const b = india.params?.baseline
+    const baseline = b ? { label: b.label, diffLabel: b.diffLabel || null } : null
     for (const { entry, versions, olderVersions, supersededRules } of onePerSignal(india.signals)) {
-      rows.push({ ...row(entry, { market: 'IN', benchmark, card: 'india' }), versions, olderVersions, supersededRules })
+      rows.push({ ...row(entry, { market: 'IN', benchmark, card: 'india', baseline }), versions, olderVersions, supersededRules })
     }
   }
   if (usPicks?.signals) {
@@ -136,6 +143,22 @@ const RANK = { recorded: 0, reconstructed: 1 }
 export function sortRows(rows) {
   return [...rows].sort((a, b) =>
     a.market.localeCompare(b.market) || a.label.localeCompare(b.label) || (RANK[a.source] ?? 2) - (RANK[b.source] ?? 2))
+}
+
+/**
+ * Which baseline columns a row's horizons table needs, or null for none.
+ * A column appears only when some horizon has a number for it: a scorer that
+ * measured no baseline (US, RRG), or a card whose baseline job has not run,
+ * shows the table exactly as before rather than a column of dashes.
+ */
+export function baselineColumns(row) {
+  const hs = row?.horizons || []
+  const base = hs.some(h => h.baselineMedianExcessPct != null)
+  if (!base) return null
+  return {
+    label: row.baseline?.label || 'Baseline',
+    diffLabel: hs.some(h => h.vsBaselinePct != null) ? (row.baseline?.diffLabel || 'Median vs baseline') : null,
+  }
 }
 
 export const evidenceLabel = (source) => (source === 'recorded' ? 'Recorded' : source === 'reconstructed' ? 'Reconstructed' : '—')

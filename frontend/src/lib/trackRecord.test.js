@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { statusOf, mergeScorecards, summarize, sortRows, STATUS_ORDER, STATUS_META } from './trackRecord.js'
+import { statusOf, mergeScorecards, summarize, sortRows, baselineColumns, STATUS_ORDER, STATUS_META } from './trackRecord.js'
 
 const h = (state, text = '') => ({ state, text, detail: '' })
 
@@ -132,5 +132,42 @@ describe('mergeScorecards', () => {
     assert.equal(rows[0].market, 'IN')
     const lead = rows.filter(r => r.signal === 'us_rrg_enter_leading').map(r => r.source)
     assert.deepEqual(lead, ['recorded', 'reconstructed'])
+  })
+})
+
+// The India scorecard measures every firing against the typical liquid stock
+// on its own dates. The horizons table shows that line beside the benchmark,
+// and only where a number exists.
+describe('baselineColumns', () => {
+  const india = {
+    params: { benchmark: '^NSEI', baseline: { label: 'Typical stock, same dates', diffLabel: 'Median vs typical stock' } },
+    signals: [{
+      signal: 'volume_thrust', label: 'Volume thrust', source: 'reconstructed', currentRules: true, firings: 9000,
+      headline: { state: 'noise', text: '-4.49% vs NIFTY 50 over 10d; typical stock same dates -4.86% (n=8168) — within noise' },
+      horizons: [
+        { horizon: '5d', n: 8500, medianExcessPct: -2.1, baselineMedianExcessPct: -2.3, vsBaselinePct: -0.2 },
+        { horizon: '22d', n: 0, unresolved: 900, baselineMedianExcessPct: null, vsBaselinePct: null },
+      ],
+    }],
+  }
+
+  test('the India card names its baseline and both columns appear', () => {
+    const [r] = mergeScorecards({ india })
+    assert.deepEqual(r.baseline, { label: 'Typical stock, same dates', diffLabel: 'Median vs typical stock' })
+    assert.deepEqual(baselineColumns(r), { label: 'Typical stock, same dates', diffLabel: 'Median vs typical stock' })
+    assert.equal(r.status, 'no-edge')
+  })
+
+  test('no baseline numbers, no columns — a scorer without one looks as before', () => {
+    const [r] = mergeScorecards({ india: { ...india, params: { benchmark: '^NSEI', baseline: null }, signals: [{ ...india.signals[0], horizons: [{ horizon: '10d', n: 40, medianExcessPct: 1, baselineMedianExcessPct: null }] }] } })
+    assert.equal(r.baseline, null)
+    assert.equal(baselineColumns(r), null)
+    assert.equal(baselineColumns({ horizons: [] }), null)
+  })
+
+  test('an entry naming its own baseline keeps it, and a baseline with no difference shows one column', () => {
+    const entry = { ...india.signals[0], signal: 'index_volume_thrust', baselineLabel: 'Any session', horizons: [{ horizon: '10d', n: 40, medianExcessPct: 0.6, baselineMedianExcessPct: 0.49 }] }
+    const [r] = mergeScorecards({ india: { ...india, signals: [entry] } })
+    assert.deepEqual(baselineColumns(r), { label: 'Any session', diffLabel: null })
   })
 })
