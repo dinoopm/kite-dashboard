@@ -45,6 +45,26 @@ describe('planAlerts', () => {
   test('warnings never notify', () => {
     assert.deepEqual(planAlerts({ failing: {} }, [{ id: 'orphans', label: 'X', state: 'warn', summary: 's' }], T0).messages, []);
   });
+
+  // 28 Nov 18:06 IST: one "fetch failed" on the first pass after the Mac woke
+  // sent "Broken: Indian picks snapshot", and the next tick sent "Recovered".
+  // The same two passes through the real status checks now send nothing; a
+  // second failure in a row still does.
+  test('a job that fails once and recovers on the next tick sends nothing', () => {
+    const { evaluate } = require('./systemStatus');
+    const at = '2026-11-28T12:36:39.515Z';
+    const t1 = Date.parse(at) + 1000;
+    const t2 = t1 + 1800e3;
+    const pass = (rec, now) => evaluate({ scheduled: { startedAt: '2026-11-28T10:00:00Z', tickMs: 1800e3 }, tick: { ranAt: new Date(now - 30e3).toISOString(), finishedAt: new Date(now - 1000).toISOString() }, outcomes: { 'job-picks': rec } }, now).checks;
+    const failed = { lastOk: false, lastOkAt: '2026-11-27T12:36:00Z', lastRunAt: at, lastErrorAt: at, lastError: 'stock_pick_snapshots: TypeError: fetch failed', consecutiveFailures: 1 };
+
+    const a = planAlerts({ failing: {} }, pass(failed, t1), t1);
+    assert.deepEqual(a.messages, []);
+    const recovered = { ...failed, lastOk: true, lastOkAt: new Date(t2 - 1000).toISOString(), lastRunAt: new Date(t2 - 1000).toISOString(), lastDetail: 'skipped: already current', consecutiveFailures: 0 };
+    assert.deepEqual(planAlerts(a.next, pass(recovered, t2), t2).messages, []);
+    const again = { ...failed, lastRunAt: new Date(t2 - 1000).toISOString(), lastErrorAt: new Date(t2 - 1000).toISOString(), consecutiveFailures: 2 };
+    assert.deepEqual(planAlerts(a.next, pass(again, t2), t2).messages.map(m => m.title), ['Broken: Indian picks snapshot']);
+  });
 });
 
 test('notifyFromStatus sends each message where configured and remembers it across restarts', async () => {

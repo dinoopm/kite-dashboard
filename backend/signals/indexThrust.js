@@ -50,7 +50,7 @@ const path = require('path');
 const { volumeThrust } = require('./registry');
 const { ruleFingerprint } = require('./audit');
 const { PRICE_RULE_VERSION } = require('./ruleVersions');
-const { scoreSignal, forwardReturn, DEFAULT_COST_MODEL } = require('../signalScoring');
+const { scoreSignal, forwardReturn, windowSignTest, DEFAULT_COST_MODEL } = require('../signalScoring');
 const iv = require('../indexVolume');
 
 const BENCHMARK = 'NIFTY 50';
@@ -157,9 +157,34 @@ const median = (xs) => {
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
 /**
+ * Every index's excess over the benchmark from each session, averaged into one
+ * number per session — null where the window has not resolved. What holding
+ * these indices did from that session, thrust or not.
+ */
+function sessionExcess(seriesBySymbol, benchmark, h) {
+  const names = Object.keys(seriesBySymbol);
+  return benchmark.map((_, i) => {
+    const bR = forwardReturn(benchmark, i, h);
+    if (bR == null) return null;
+    const x = names.map(n => forwardReturn(seriesBySymbol[n], i, h)).filter(v => v != null).map(v => v - bR);
+    return x.length ? mean(x) : null;
+  });
+}
+
+/**
  * Firings pooled by session: each session's resolved firings averaged into one
  * observation, raw and in excess of the benchmark over the same window.
  * Sessions where nothing has resolved yet are counted as unresolved.
+ *
+ * Two window sign tests ride along (signalScoring.windowSignTest), because
+ * overlapping 10- and 22-session windows on sessions days apart are not
+ * independent evidence however many there are:
+ *   windows    on the excess over the benchmark, for the generic headline
+ *   vsSession  on each thrust session's excess MINUS the same indices'
+ *              excess from that same session — the paired form of "did a
+ *              thrust beat an ordinary day?", which is the question the
+ *              badge's colour answers. Paired on the session, so a regime in
+ *              which every index beat NIFTY 50 lifts both sides equally.
  */
 function pooledBySession(firings, seriesBySymbol, benchmark, horizons) {
   const byDate = new Map();
@@ -169,7 +194,8 @@ function pooledBySession(firings, seriesBySymbol, benchmark, horizons) {
   }
   const out = {};
   for (const h of horizons) {
-    const raw = [], excess = [];
+    const raw = [], excess = [], excessObs = [], diffObs = [];
+    const ordinary = sessionExcess(seriesBySymbol, benchmark, h);
     let unresolved = 0;
     for (const [date, group] of byDate) {
       const bIdx = benchmark.findIndex(b => b.date === date);
@@ -185,8 +211,13 @@ function pooledBySession(firings, seriesBySymbol, benchmark, horizons) {
       }
       if (!r.length) { unresolved++; continue; }
       raw.push(mean(r));
-      if (x.length) excess.push(mean(x));
+      if (!x.length) continue;
+      const sx = mean(x);
+      excess.push(sx);
+      excessObs.push({ pos: bIdx, excess: sx });
+      if (ordinary[bIdx] != null) diffObs.push({ pos: bIdx, excess: sx - ordinary[bIdx] });
     }
+    const diffs = diffObs.map(o => o.excess);
     out[`${h}d`] = {
       sessions: raw.length,
       unresolved,
@@ -197,6 +228,8 @@ function pooledBySession(firings, seriesBySymbol, benchmark, horizons) {
       medianExcessPct: median(excess),
       meanExcessPct: mean(excess),
       hitRateExcess: excess.length ? excess.filter(v => v > 0).length / excess.length : null,
+      windows: windowSignTest(excessObs, h),
+      vsSession: { n: diffs.length, medianDiffPct: median(diffs), windows: windowSignTest(diffObs, h) },
     };
   }
   return out;
@@ -208,16 +241,9 @@ function pooledBySession(firings, seriesBySymbol, benchmark, horizons) {
  * anyway, against which a thrust has to add something.
  */
 function baselineBySession(sessions, seriesBySymbol, benchmark, horizons) {
-  const names = Object.keys(seriesBySymbol);
   const out = {};
   for (const h of horizons) {
-    const excess = [];
-    for (let i = 0; i < sessions.length; i++) {
-      const bR = forwardReturn(benchmark, i, h);
-      if (bR == null) continue;
-      const x = names.map(n => forwardReturn(seriesBySymbol[n], i, h)).filter(v => v != null).map(v => v - bR);
-      if (x.length) excess.push(mean(x));
-    }
+    const excess = sessionExcess(seriesBySymbol, benchmark, h).filter(v => v != null);
     out[`${h}d`] = {
       sessions: excess.length,
       medianExcessPct: median(excess),

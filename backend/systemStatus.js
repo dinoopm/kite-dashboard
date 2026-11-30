@@ -32,10 +32,12 @@ const HOUR = 3600 * 1000;
 const JOBS = {
   picks:          { label: 'Indian picks snapshot',       quietHours: 6 },
   emissions:      { label: 'Indian signal recording',     quietHours: 6 },
+  universeBaseline: { label: 'Indian stock-universe baseline', quietHours: 6 },
   macro:          { label: 'US macro regime',             quietHours: 6 },
   usPicks:        { label: 'US picks snapshot',           quietHours: 6 },
   usRiskSeverity: { label: 'US risk severity recording',  quietHours: 6 },
   riskRegime:     { label: 'Money Flow recording',        quietHours: 30 },
+  indiaMoneyFlow: { label: 'India Money Flow recording',  quietHours: 30 },
   rrgRotation:    { label: 'RRG entry recording',         quietHours: 30 },
   backup:         { label: 'Market data backup (job)',    quietHours: 30 },
 };
@@ -56,11 +58,28 @@ const ago = (iso, now) => {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 };
 
-function jobCheck(key, spec, rec, tick, now) {
+function jobCheck(key, spec, rec, tick, now, tickMs = 30 * 60 * 1000) {
   const base = { id: `job-${key}`, group: 'Daily jobs', label: spec.label };
   if (!rec) return { ...base, state: 'unknown', summary: 'Has not run under this version yet.' };
   if (rec.lastOk === false) {
-    return { ...base, state: 'fail', summary: `Failed ${ago(rec.lastErrorAt, now)}${rec.consecutiveFailures > 1 ? ` (${rec.consecutiveFailures} runs in a row)` : ''}: ${rec.lastError}`, since: rec.lastErrorAt, action: 'It retries every 30 minutes. If this persists, the backend log has the full error.' };
+    const streak = rec.consecutiveFailures || 1;
+    const failed = `Failed ${ago(rec.lastErrorAt, now)}${streak > 1 ? ` (${streak} runs in a row)` : ''}: ${rec.lastError}`;
+    // One failure is usually the network, and the next tick settles it. On 28
+    // Nov the first pass after the Mac woke lost a single Supabase call ("fetch
+    // failed"); the banner went red and a notification went out, and the next
+    // tick worked. So a first failure is a warning while its retry is due. The
+    // latest run being this failure means nothing has run since, so one older
+    // than a tick and a half is a retry that never came — the scheduler
+    // stopped, or this job is being skipped. A failure with no timestamp to
+    // age it by is treated the same, not as fresh.
+    const age = now - Date.parse(rec.lastErrorAt);
+    if (streak === 1 && age <= 1.5 * tickMs) {
+      return { ...base, state: 'warn', summary: `${failed} — it retries on the next tick; a second failure in a row is an alarm.`, since: rec.lastErrorAt };
+    }
+    if (streak === 1) {
+      return { ...base, state: 'fail', summary: `${failed} — no run since, though it should retry every ${tickMs / 60000} minutes.`, since: rec.lastErrorAt, action: 'Check the Scheduler row. If it is running, this job is being skipped; the backend log has the full error.' };
+    }
+    return { ...base, state: 'fail', summary: failed, since: rec.lastErrorAt, action: 'It retries every 30 minutes. If this persists, the backend log has the full error.' };
   }
   // A tick newer than this job's last success means the job stopped being run
   // at all — a code path that returns early, not an error.
@@ -99,7 +118,7 @@ function evaluate(inputs, now = Date.now()) {
     } else checks.push({ ...base, state: 'ok', summary: `Last pass ${ago(tick.finishedAt || tick.ranAt, now)}` });
   }
 
-  for (const [key, spec] of Object.entries(JOBS)) checks.push(jobCheck(key, spec, outcomes[`job-${key}`], tick, now));
+  for (const [key, spec] of Object.entries(JOBS)) checks.push(jobCheck(key, spec, outcomes[`job-${key}`], tick, now, scheduled?.tickMs));
   for (const [name, label] of Object.entries(SCORECARDS)) checks.push(scorecardCheck(name, label, outcomes[name], now));
 
   // ── Data feeds (dataHealth.js) ──────────────────────────────────────────

@@ -196,6 +196,41 @@ function regimeRecordDue(now = new Date(), last = null) {
 }
 let lastRegimeRecord = null;
 
+// India money-flow recording (indiaMoneyFlow.js → signals/record.recordIndiaRiskRegime).
+//
+// A session's settled read exists once NSE posts that day's index-close file,
+// in the evening IST, and it may only be written before the next 09:15 IST
+// open (the recorder refuses after that). So nothing is read 09:15–18:00 IST
+// on a weekday — the session is trading or its file is not out — and outside
+// that a pass reads at most once an hour, and not at all once the newest
+// session NSE could have posted has been read. As with lastRegimeRecord, the
+// note is only an optimisation: forgetting it costs one read and an upsert
+// that changes nothing.
+const INDIA_FLOW_REREAD_MS = 60 * 60 * 1000;
+function indiaFlowRecordDue(now = new Date(), last = null) {
+  const ist = require('./nseIndexCloses').istParts(now);
+  const weekday = ist.weekday >= 1 && ist.weekday <= 5;
+  if (weekday && ist.minutes >= 9 * 60 + 15 && ist.minutes < 18 * 60) return { due: false, reason: 'NSE session open or its archive file not out yet' };
+  const newest = require('./indiaMoneyFlow').newestPostableSession(now);
+  if (last?.sessionDate && last.sessionDate >= newest) return { due: false, reason: `session ${last.sessionDate} already read` };
+  if (last && now.getTime() - last.at < INDIA_FLOW_REREAD_MS) return { due: false, reason: `read ${last.sessionDate} within the hour` };
+  return { due: true };
+}
+let lastIndiaFlowRecord = null;
+
+async function runIndiaFlowRecording() {
+  const flow = require('./indiaMoneyFlow');
+  const snapshot = await flow.indiaMoneyFlow();
+  const sessionDate = snapshot.settled?.date || null;
+  // A read days behind means the archive stopped arriving, not a holiday: say
+  // so as a failure (the status banner), rather than quietly re-reading it.
+  if (snapshot.sessionsBehind > flow.STALE_AFTER_WEEKDAYS) {
+    throw new Error(`NSE index archive is ${snapshot.sessionsBehind} sessions behind (newest cached ${sessionDate})${snapshot.archive?.blockedUntil ? `; archive refusing requests until ${snapshot.archive.blockedUntil}` : ''}`);
+  }
+  const r = await require('./signals/record').recordIndiaRiskRegime(snapshot, { deadline: sessionDate && flow.nextNseOpen(sessionDate) });
+  return { ...r, verdict: snapshot.settled?.label || null, sessionDate };
+}
+
 // RRG rotation recording (rrg/rotation.js → signals/record.recordRrgEntries).
 //
 // Weekly, not daily: a quadrant entry is a fact about a completed week. The
@@ -304,7 +339,7 @@ async function runDailyJobs({ force = false, privateOnly = false } = {}) {
 }
 
 async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
-  const out = { ranAt: new Date().toISOString(), picks: null, emissions: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
+  const out = { ranAt: new Date().toISOString(), picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
 
   // Trades first, and on EVERY tick rather than once a day. Kite exposes only
   // the CURRENT day's fills, so a day this does not run is a day whose trades
@@ -370,6 +405,21 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   } catch (err) {
     out.emissions = { error: err.message };
     console.error('[daily] signal recording failed (will retry next tick):', err.message);
+  }
+
+  // The same-dates baseline the Indian scorecard compares every stock signal
+  // with: the median liquid stock's excess over NIFTY 50, per session
+  // (signals/universeBaseline.js). Here and not in the request path because
+  // its first build reads all of nse_bhavcopy; after that it reads only the
+  // sessions it has not seen, and a one-row probe skips it until bhavcopy
+  // advances.
+  try {
+    const r = await require('./signals/universeBaseline').runUniverseBaseline({ force, log: (m) => console.log(m) });
+    out.universeBaseline = r;
+    if (!r.skipped) console.log(`[daily] universe baseline through ${r.sessionDate}: ${r.sessions} sessions, ${r.liquid} liquid stocks on the last`);
+  } catch (err) {
+    out.universeBaseline = { error: err.message };
+    console.warn('[daily] universe baseline failed (will retry next tick):', err.message);
   }
 
   } // Market recording runs once in the gateway, independent of Kite sessions.
@@ -443,6 +493,22 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   } catch (err) {
     out.riskRegime = { error: err.message };
     console.warn('[daily] money-flow regime recording failed (will retry next tick):', err.message);
+  }
+
+  // India money flow: the settled verdict, when it changes. See indiaFlowRecordDue.
+  try {
+    const decision = indiaFlowRecordDue(new Date(), lastIndiaFlowRecord);
+    if (!force && !decision.due) {
+      out.indiaMoneyFlow = { skipped: decision.reason };
+    } else {
+      const r = await runIndiaFlowRecording();
+      lastIndiaFlowRecord = { at: Date.now(), sessionDate: r.sessionDate };
+      out.indiaMoneyFlow = r;
+      if (r.saved) console.log(`[daily] India money flow ${r.sessionDate}: ${r.priorVerdict || '(first record)'} → ${r.verdict}`);
+    }
+  } catch (err) {
+    out.indiaMoneyFlow = { error: err.message };
+    console.warn('[daily] India money-flow recording failed (will retry next tick):', err.message);
   }
 
   // RRG rotation: the entries of the week that just completed. See rrgRecordDue.
@@ -566,4 +632,4 @@ function startDailyJobs(options = {}) {
   return () => { clearTimeout(first); clearInterval(timer); };
 }
 
-module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };
+module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };

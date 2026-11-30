@@ -40,8 +40,24 @@ describe('runUsPicksScorecard', () => {
     assert.ok(top25);
     assert.equal(top25.source, 'recorded');
     assert.match(top25.headline.text, /vs SPY/);
-    assert.equal(top25.headline.state, 'positive');
     assert.ok(out.signals.find(s => s.signal === 'us_picks_top10').firings < top25.firings);
+    // Sixty rows that all beat SPY, but a pick stays in the top 25 day after
+    // day: thirty daily snapshots are three independent 10-session windows,
+    // and three coin flips landing the same way is nothing.
+    assert.equal(top25.headline.state, 'noise');
+    assert.deepEqual([top25.horizons.find(h => h.horizon === '10d').windows.n, top25.horizons.find(h => h.horizon === '10d').windows.beat], [3, 3]);
+  });
+
+  test('the same beat over enough independent windows takes its colour', async () => {
+    const long = Array.from({ length: 260 }, (_, i) => day(i));
+    const longSeries = (start, step) => long.map((d, i) => ({ date: d, close: start + i * step }));
+    const rows = [];
+    for (let d = 0; d < 240; d++) rows.push({ date: day(d), symbol: 'A', rank: 1, momentum_pct: 80, volume_pct: 50, fifty_two_pct: 50, rel_strength_pct: 50, revisions_pct: 50 });
+    const context = async () => ({ calendar: long, calendarGaps: [], seriesBySymbol: { A: longSeries(100, 2) }, benchmark: longSeries(400, 0.5), benchmarkSymbol: 'SPY' });
+    const out = await runUsPicksScorecard({ fetchRows: async () => rows, context });
+    const top25 = out.signals.find(s => s.signal === 'us_picks_top25');
+    assert.equal(top25.headline.state, 'positive');
+    assert.equal(top25.horizons.find(h => h.horizon === '10d').windows.n, 24);
   });
 
   test('says so when nothing is recorded', async () => {

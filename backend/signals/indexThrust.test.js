@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const iv = require('../indexVolume');
+const { signTestPValue } = require('../signalScoring');
 const t = require('./indexThrust');
 
 // scorecard.js builds its Supabase client at load; these tests never reach it.
@@ -72,6 +73,21 @@ describe('scoreIndexThrust', () => {
     assert.ok(Math.abs(one['5d'].medianExcessPct - expectT) < 1e-9);
   });
 
+  // The colour's question, paired on the session: did the indices that
+  // thrust do better than all of them did from that same day?
+  test('each thrust session is compared with every index from the same session, in windows', () => {
+    const r = t.scoreIndexThrust({ dir: archive({ it: IT }), names }); // only NIFTY IT thrusts at T
+    assert.deepEqual(r.firings.map(f => f.symbol), ['NIFTY IT']);
+    const itR = (106 - 101) / 101 * 100;
+    const p = r.pooled['5d'];
+    assert.ok(Math.abs(p.medianExcessPct - itR) < 1e-9);
+    // Same session, both indices: (itR + 0) / 2. The thrust beat that by half of itR.
+    assert.equal(p.vsSession.n, 1);
+    assert.ok(Math.abs(p.vsSession.medianDiffPct - itR / 2) < 1e-9);
+    assert.deepEqual([p.vsSession.windows.n, p.vsSession.windows.beat], [1, 1]);
+    assert.deepEqual([p.windows.n, p.windows.beat], [1, 1]);
+  });
+
   test('a day an index has no volume blanks its baseline for the next twenty sessions', () => {
     const it = { ...IT, vol: { ...IT.vol, [T - 5]: null } };
     const r = t.scoreIndexThrust({ dir: archive({ it, bank: BANK }), names });
@@ -119,14 +135,17 @@ describe('scoreIndexThrust', () => {
 describe('indexThrustEntry', () => {
   const notes = [];
   const quiet = { note: (name, outcome) => notes.push([name, outcome.ok]) }; // never the real health files
+  // Window sign-test results as signalScoring.windowSignTest reports them.
+  const win = (beat, lagged) => ({ n: beat + lagged, beat, lagged, flat: 0, pValue: signTestPValue(beat, beat + lagged) });
 
-  const result = (sessions, edge) => ({
+  const result = (sessions, edge, { windows = edge > 0 ? win(30, 5) : win(5, 30), anyDay, vs } = {}) => ({
     available: true, ruleVersion: 'index-volume-thrust-x', benchmark: 'NIFTY 50', universe: names, indicesWithData: 2,
     firings: Array.from({ length: sessions * 3 }, (_, i) => ({ symbol: names[i % 2], date: `d${i % sessions}` })),
     sessionsFired: sessions, firstFired: '2022-01-03', lastFired: '2026-11-02', holes: 0,
     period: { first: '2021-12-01', last: '2026-11-25', sessions: 1230 },
     stats: { '10d': { n: sessions * 3, unresolved: 0, hitRate: 0.6, medianPct: 1, meanPct: 1, medianExcessPct: 0.9, meanExcessPct: 0.9, hitRateExcess: 0.6, nExcess: sessions * 3, nNet: 0, medianNetPct: null, meanNetPct: null, hitRateNet: null, outcomesAfterCosts: {}, nAdverse: 0, adverseUnresolved: 0, medianMaxAdversePct: null, worstMaxAdversePct: null } },
-    pooled: { '10d': { sessions, unresolved: 1, medianPct: 0.5, meanPct: 0.5, hitRate: 0.55, nExcess: sessions, medianExcessPct: edge, meanExcessPct: edge, hitRateExcess: 0.52 } },
+    pooled: { '10d': { sessions, unresolved: 1, medianPct: 0.5, meanPct: 0.5, hitRate: 0.55, nExcess: sessions, medianExcessPct: edge, meanExcessPct: edge, hitRateExcess: 0.52, windows, ...(vs ? { vsSession: { n: sessions, ...vs } } : {}) } },
+    ...(anyDay != null ? { baseline: { '10d': { sessions: 1200, medianExcessPct: anyDay, meanExcessPct: anyDay, hitRateExcess: 0.566 } } } : {}),
   });
 
   // Three firings a session would clear the floor on firings alone (3 x 12 =
@@ -143,24 +162,36 @@ describe('indexThrustEntry', () => {
     const e = indexThrustEntry(() => result(MIN_N + 5, -0.4), quiet);
     assert.equal(e.headline.state, 'negative');
     assert.equal(e.headline.text, `-0.4% vs NIFTY 50 over 10d (n=${MIN_N + 5})`);
-    assert.match(e.headline.detail, /next 10 sessions was -0.4%, over 25 sessions/);
     assert.match(e.headline.detail, /Counted by session/);
     assert.match(e.headline.detail, /median 10-session excess 0.9% over 75 firings/);
     assert.equal(e.source, 'reconstructed');
     assert.equal(e.sessions, MIN_N + 5);
+    // Sessions days apart share most of a 10-session path: without windows
+    // there is no count of independent evidence, so no colour.
+    assert.equal(indexThrustEntry(() => result(MIN_N + 5, -0.4, { windows: null }), quiet).headline.state, 'noise');
   });
 
   // Over 2021-26 the charted indices beat NIFTY 50 on most windows anyway; a
-  // thrust that merely matches that must not show in the winning colour.
-  test('above NIFTY 50 but below an ordinary session is not a win', () => {
-    const r = result(MIN_N + 10, 0.08);
-    r.baseline = { '10d': { sessions: 1200, medianExcessPct: 0.21, meanExcessPct: 0.19, hitRateExcess: 0.566 } };
-    const e = indexThrustEntry(() => r, quiet);
-    assert.equal(e.headline.state, 'negative');
-    assert.equal(e.headline.text, `+0.08% vs NIFTY 50 over 10d; any session +0.21% (n=${MIN_N + 10})`);
-    assert.match(e.headline.detail, /did not improve on what holding them did anyway/);
-    r.baseline['10d'].medianExcessPct = -0.1;
-    assert.equal(indexThrustEntry(() => r, quiet).headline.state, 'positive');
+  // thrust that merely matches that must not show in the winning colour, and
+  // a gap of a few hundredths either way must not show in any colour.
+  test('the colour is the paired difference from an ordinary session, held to the noise line', () => {
+    const lagging = indexThrustEntry(() => result(MIN_N + 10, 0.08, { anyDay: 0.21, vs: { medianDiffPct: -0.12, windows: win(10, 30) } }), quiet);
+    assert.equal(lagging.headline.state, 'negative');
+    assert.equal(lagging.headline.text, `+0.08% vs NIFTY 50 over 10d; any session +0.21% (n=${MIN_N + 10})`);
+    assert.match(lagging.headline.detail, /median difference was -0.12%/);
+    assert.match(lagging.headline.detail, /did worse than what holding these indices did anyway/);
+
+    const level = indexThrustEntry(() => result(MIN_N + 40, 0.08, { anyDay: 0.21, vs: { medianDiffPct: -0.03, windows: win(18, 22) } }), quiet);
+    assert.equal(level.headline.state, 'noise');
+    assert.equal(level.headline.text, `+0.08% vs NIFTY 50 over 10d; any session +0.21% (n=${MIN_N + 40}) — within noise`);
+    assert.match(level.headline.detail, /the 60 are grouped into independent 10-session windows: 40 of them/);
+    assert.match(level.headline.detail, /cannot be told apart from no difference/);
+
+    const adding = indexThrustEntry(() => result(MIN_N + 10, 0.5, { anyDay: 0.21, vs: { medianDiffPct: 0.3, windows: win(30, 10) } }), quiet);
+    assert.equal(adding.headline.state, 'positive');
+    // A median that says one thing while most windows say the other is not a result.
+    const split = indexThrustEntry(() => result(MIN_N + 10, 0.5, { anyDay: 0.21, vs: { medianDiffPct: 0.3, windows: win(10, 30) } }), quiet);
+    assert.equal(split.headline.state, 'noise');
   });
 
   test('a missing or unreadable archive is said plainly, never scored', () => {
@@ -171,7 +202,7 @@ describe('indexThrustEntry', () => {
   });
 
   test('it rides the India scorecard even with no signal_emissions, and only once', async () => {
-    const card = await runSignalScorecard({ fetchRows: async () => [], indexThrust: () => indexThrustEntry(() => result(30, 0.2), quiet) });
+    const card = await runSignalScorecard({ fetchRows: async () => [], baseline: () => null, indexThrust: () => indexThrustEntry(() => result(30, 0.2), quiet) });
     const rows = card.signals.filter(s => s.signal === 'index_volume_thrust');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].headline.state, 'positive');

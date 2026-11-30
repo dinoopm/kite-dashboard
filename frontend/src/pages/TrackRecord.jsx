@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fmtDate } from '../lib/formatDate'
-import { mergeScorecards, summarize, sortRows, evidenceLabel, STATUS_ORDER, STATUS_META } from '../lib/trackRecord'
+import { mergeScorecards, summarize, sortRows, evidenceLabel, baselineColumns, STATUS_ORDER, STATUS_META } from '../lib/trackRecord'
 
 // ─── Track record: every claim the app makes, and whether it has been checked ─
 //
@@ -24,7 +24,7 @@ const SOURCES = [
 // "beat the benchmark"; a warning that worked is amber, never green.
 const TONE = {
   positive: '#34d399', negative: '#fca5a5', held: '#fbbf24', refuted: GREY,
-  thin: GREY, 'no-data': GREY, 'no-benchmark': GREY, unscoreable: '#fcd34d',
+  noise: GREY, thin: GREY, 'no-data': GREY, 'no-benchmark': GREY, unscoreable: '#fcd34d',
 }
 const STATUS_ACCENT = { measured: '#34d399', 'no-edge': '#94a3b8', thin: '#64748b', blocked: '#fcd34d' }
 const MARKETS = [{ key: 'all', label: 'All' }, { key: 'IN', label: 'India' }, { key: 'US', label: 'US' }]
@@ -34,6 +34,10 @@ const fmtPct = (v) => (v == null ? '–' : `${v > 0 ? '+' : ''}${v}%`)
 function Horizons({ row }) {
   const hs = row.horizons.filter(h => h.n || h.unresolved)
   if (!hs.length) return null
+  // The zero-skill line, when the scorer measured one: what the typical stock
+  // did on the same dates, and the median firing's difference from it — the
+  // number the badge's colour is decided on.
+  const base = baselineColumns(row)
   const cell = { padding: '0.3rem 0.6rem', fontSize: '0.78rem', textAlign: 'right', whiteSpace: 'nowrap' }
   const th = { ...cell, color: GREY, fontWeight: 600, fontSize: '0.68rem', textTransform: 'uppercase', letterSpacing: '0.4px' }
   return (
@@ -45,6 +49,8 @@ function Horizons({ row }) {
             <th style={th}>Resolved</th>
             <th style={th}>Median vs {row.benchmark}</th>
             <th style={th}>Beat {row.benchmark}</th>
+            {base && <th style={th} title={`Median excess over ${row.benchmark} that a pick with no skill would have had over the same windows`}>{base.label}</th>}
+            {base?.diffLabel && <th style={th} title="Median of each firing's excess minus the baseline on its own date. The badge colour is decided on this.">{base.diffLabel}</th>}
             <th style={th}>Median return</th>
             <th style={th}>Unresolved</th>
           </tr>
@@ -56,6 +62,8 @@ function Horizons({ row }) {
               <td style={cell}>{h.n}</td>
               <td style={{ ...cell, fontWeight: 600 }}>{fmtPct(h.medianExcessPct)}</td>
               <td style={cell}>{h.hitRateExcessPct == null ? '–' : `${h.hitRateExcessPct}%`}</td>
+              {base && <td style={{ ...cell, color: GREY }}>{fmtPct(h.baselineMedianExcessPct)}</td>}
+              {base?.diffLabel && <td style={{ ...cell, fontWeight: 600 }}>{fmtPct(h.vsBaselinePct)}</td>}
               <td style={cell}>{fmtPct(h.medianPct)}</td>
               <td style={{ ...cell, color: GREY }}>{h.unresolved ?? 0}</td>
             </tr>

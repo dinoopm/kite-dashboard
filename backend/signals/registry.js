@@ -506,6 +506,21 @@ const BLOCKED_SIGNALS = [
     },
   },
   {
+    // The Indian counterpart of risk_regime (indiaMoneyFlow.js). Below the
+    // BLOCKED_SIGNALS line on purpose: nothing here is fingerprinted into the
+    // price detectors' rule version (signals/ruleVersions.js).
+    name: 'india_risk_regime', label: 'India money flow (risk-on / neutral / risk-off)', source: 'recorded', minBars: 22,
+    description: 'Three one-month gauges over NSE sessions, each −1/0/+1: NIFTY 50 minus the NIFTY 10 yr Benchmark G-Sec index, clean price (±2pp); NIFTY SMALLCAP 250 minus NIFTY 50 (±2pp), standing in for junk-vs-safe credit; and the rupee\'s change against the dollar, from its last London close before the session (±0.5%), standing in for foreign money. A sum of +2 or more is RISK-ON, −2 or less RISK-OFF, otherwise NEUTRAL. Index closes from NSE\'s daily ind_close_all archive, the rupee from Yahoo INR=X. Shown on the India money flow panel with a 60-session strip replayed from the same closes.',
+    blockedReason: 'A descriptive label for what money did over the last month, not a buy/sell signal. Replayed as one for 2021-12-27 → 2026-11-27 (backend/indiaMoneyFlowTimingStudy.js; reconstructed, in-sample, and only 4.8 years, because the gilt index cannot be reached further back), stepping out of the NIFTY 50 on RISK-OFF returned 5.6% a year against 9.9% for holding it with dividends, with a deeper drawdown (−21.6% against −15.8%), and holding won in both halves of the span. On NIFTY SMALLCAP 250 (price only, which flatters stepping out) it was 10.3% against 13.6%. The 38 flips into RISK-OFF were followed by above-average 21-session NIFTY returns (+2.8% mean, against +0.8% for any session), not below: the word turns red after a fall, and in this span falls were bought. It is market-wide, so the per-symbol scorer cannot express it, the same reason risk_regime sits here. Verdict transitions are recorded forward to signal_emissions after each NSE close and before the next open (dailyJobs, india_risk_regime@<ruleVersion>, anchored on NIFTY 50, with the readings and capture time); the 60-session strip on the panel is reconstructed and must not be pooled with those rows. Like the US label it is twitchy, about 37 flips a year in the replay, so a scorer would have to count regimes, not flips, and would need ~20 resolved recorded transitions. Treat it as a data display.',
+    // What the panel quotes. Copied from `node backend/indiaMoneyFlowTimingStudy.js`;
+    // rerun it and update this when the rule (indiaMoneyFlow.RULES) changes.
+    timingStudy: {
+      ranOn: '2026-11-29', period: { from: '2021-12-27', to: '2026-11-27' }, years: 4.8, script: 'backend/indiaMoneyFlowTimingStudy.js',
+      riskOffEpisodes: 38, ruleVersion: 'india-risk-regime-ad0879ee12319032',
+      cagr: { NIFTY50: { hold: 9.9, outOnRiskOff: 5.6 }, SMALLCAP250: { hold: 13.6, outOnRiskOff: 10.3 } },
+    },
+  },
+  {
     name: 'rrg_rotation', label: 'RRG quadrant entry (Indian sectors)', source: 'recorded',
     description: 'An Indian sector index entering an RRG quadrant against its benchmark — the same four claims the US entries make (us_rrg_enter_*).',
     blockedReason: 'Not scored for India yet. The sector-index history behind the Indian RRG comes through a live Kite session, which the scheduled recorder does not have, and nse_bhavcopy holds stocks, not indices; an RRG point also needs 77 weeks of history before it exists. The US version IS scored (backend/rrg/scorecard.js, GET /api/rrg/scorecard): over 2017-2026, 29 sector ETFs against SPY, no quadrant entry showed an edge at 8 weeks that chance would not produce, and entering Improving, the textbook step before Leading, was followed by slightly below-benchmark returns. That is a US result and must not be borrowed as an Indian one; until the Indian series is scored the same way, treat the chart as a description of where sectors have been.',

@@ -32,6 +32,14 @@ attached, so it shows as visibly unvalidated instead of quietly unvalidated.
   windows.
 - `backend/signals/scorecard.js` → `GET /api/signals/scorecard` — every registry
   signal, scored, split by `source`.
+- `backend/signals/universeBaseline.js` — the zero-skill line for Indian stock
+  signals: per session, the median liquid NSE EQ stock's excess over NIFTY 50
+  at 5/10/22 sessions (record.js's turnover floor, read causally), written by
+  `dailyJobs` to `backend/data/universe-baseline/series.json` incrementally.
+  It is re-derivable from bhavcopy, so not backed up. The signal scorecard keeps
+  "vs NIFTY 50" as each badge's number but colours and noise-tests the
+  per-firing difference from this, because over a short history "vs NIFTY 50"
+  mostly measures which regime a signal fired in.
 - `backend/picks/scorecard.js` → `GET /api/stock-picks/scorecard` — the published
   picks specifically.
 - `backend/rrg/scorecard.js` → `GET /api/rrg/scorecard` — RRG quadrant entries

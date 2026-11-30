@@ -14,19 +14,24 @@
  * no-edge   enough firings, and the result is indistinguishable from chance
  * thin      too few resolved firings to say anything yet (or none)
  * blocked   cannot be scored yet; the registry says why
+ *
+ * `noise` is the signal scorers' within-noise state (a sign test on
+ * independent windows). The RRG scorer says the same thing as a `thin` state
+ * whose text starts "no clear edge"; both land in no-edge.
  */
 export function statusOf(headline) {
   const state = headline?.state
   if (state === 'unscoreable') return 'blocked'
   if (state === 'positive' || state === 'negative' || state === 'held' || state === 'refuted') return 'measured'
+  if (state === 'noise') return 'no-edge'
   if (state === 'thin' && /^no clear edge/i.test(headline.text || '')) return 'no-edge'
   return 'thin'
 }
 
 export const STATUS_ORDER = ['measured', 'no-edge', 'thin', 'blocked']
 export const STATUS_META = {
-  measured: { title: 'Measured, with a result', blurb: 'Enough resolved firings to name a direction. Green beat the benchmark, red lagged it; for warnings, "held" means the warning was right.' },
-  'no-edge': { title: 'Measured, no clear edge', blurb: 'Tested on enough history, and the result is what chance would produce. Read these as descriptions of the past, not forecasts.' },
+  measured: { title: 'Measured, with a result', blurb: 'Enough independent evidence to name a direction. Green beat the benchmark, red lagged it; for warnings, "held" means the warning was right.' },
+  'no-edge': { title: 'Measured, no clear edge', blurb: 'Enough firings, but they fall in too few independent windows, or split too evenly, to tell the result from what chance would produce. The number is shown, not called a result. Read these as descriptions of the past, not forecasts.' },
   thin: { title: 'Too few to judge', blurb: 'Being recorded, but not enough firings have resolved for a direction to mean anything. A hit rate on a handful of samples is noise.' },
   blocked: { title: 'Cannot be scored yet', blurb: 'Shown in the app but not measurable today. Each says what is missing. Treat as unvalidated.' },
 }
@@ -34,7 +39,7 @@ export const STATUS_META = {
 const BENCHMARK_NAME = { '^NSEI': 'NIFTY 50', 'NSE:NIFTY 50': 'NIFTY 50' }
 const benchName = (b, fallback) => BENCHMARK_NAME[b] || b || fallback
 
-function row(entry, { market, benchmark, card }) {
+function row(entry, { market, benchmark, card, baseline = null }) {
   return {
     id: `${entry.signal}|${entry.source || ''}|${entry.ruleVersion || ''}`,
     signal: entry.signal,
@@ -53,6 +58,11 @@ function row(entry, { market, benchmark, card }) {
     headline: entry.headline,
     status: statusOf(entry.headline),
     benchmark, card,
+    // The zero-skill line a scorer measured beside the benchmark (India: the
+    // typical liquid stock on each firing's own dates). Labels only; the
+    // numbers are on each horizon. An entry may name its own (indexThrust's
+    // "any session"), otherwise the card's applies.
+    baseline: entry.baselineLabel ? { label: entry.baselineLabel, diffLabel: entry.baselineDiffLabel || null } : baseline,
     olderVersions: 0,
     versions: [],
     // true when the scorecard tracks a current rule version for this signal
@@ -104,8 +114,10 @@ export function mergeScorecards({ india, usPicks, rrg } = {}) {
   const rows = []
   if (india?.signals) {
     const benchmark = benchName(india.params?.benchmark, 'NIFTY 50')
+    const b = india.params?.baseline
+    const baseline = b ? { label: b.label, diffLabel: b.diffLabel || null } : null
     for (const { entry, versions, olderVersions, supersededRules } of onePerSignal(india.signals)) {
-      rows.push({ ...row(entry, { market: 'IN', benchmark, card: 'india' }), versions, olderVersions, supersededRules })
+      rows.push({ ...row(entry, { market: 'IN', benchmark, card: 'india', baseline }), versions, olderVersions, supersededRules })
     }
   }
   if (usPicks?.signals) {
@@ -131,6 +143,22 @@ const RANK = { recorded: 0, reconstructed: 1 }
 export function sortRows(rows) {
   return [...rows].sort((a, b) =>
     a.market.localeCompare(b.market) || a.label.localeCompare(b.label) || (RANK[a.source] ?? 2) - (RANK[b.source] ?? 2))
+}
+
+/**
+ * Which baseline columns a row's horizons table needs, or null for none.
+ * A column appears only when some horizon has a number for it: a scorer that
+ * measured no baseline (US, RRG), or a card whose baseline job has not run,
+ * shows the table exactly as before rather than a column of dashes.
+ */
+export function baselineColumns(row) {
+  const hs = row?.horizons || []
+  const base = hs.some(h => h.baselineMedianExcessPct != null)
+  if (!base) return null
+  return {
+    label: row.baseline?.label || 'Baseline',
+    diffLabel: hs.some(h => h.vsBaselinePct != null) ? (row.baseline?.diffLabel || 'Median vs baseline') : null,
+  }
 }
 
 export const evidenceLabel = (source) => (source === 'recorded' ? 'Recorded' : source === 'reconstructed' ? 'Reconstructed' : '—')
