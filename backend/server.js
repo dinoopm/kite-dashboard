@@ -1731,6 +1731,15 @@ app.get('/api/indicators/:token', async (req, res) => {
     // Return only the latest values for the summary
     const latest = (arr) => arr.length > 0 ? arr[arr.length - 1] : null;
 
+    // The last 30 MACD bars, for the histogram drawn beside the MACD numbers
+    // on the instrument page. Sent from here, not recomputed in the browser
+    // from the chart's candles, because those depend on the selected timeframe
+    // (1D is intraday) — the bars must be the same arithmetic as the figures
+    // next to them. MACD output ends on the last close, so the two tails align
+    // by position. n is guarded because slice(-0) is the whole array.
+    const macdN = Math.min(30, macdResult.length);
+    const macdTail = macdN > 0 ? macdResult.slice(-macdN) : [];
+
     res.json({
       currentPrice: closes[closes.length - 1],
       dataPoints: closes.length,
@@ -1755,7 +1764,12 @@ app.get('/api/indicators/:token', async (req, res) => {
       series: {
         sma5: sma5.slice(-60),
         sma20: sma20.slice(-60),
-        dates: cached.slice(-60).map(c => c.date)
+        dates: cached.slice(-60).map(c => c.date),
+        macd: {
+          dates: macdN > 0 ? cached.slice(-macdN).map(c => String(c.date).slice(0, 10)) : [],
+          // Warm-up bars carry no histogram yet; null keeps them as gaps.
+          histogram: macdTail.map(m => (Number.isFinite(m.histogram) ? m.histogram : null)),
+        },
       }
     });
   } catch (err) {

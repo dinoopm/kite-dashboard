@@ -17,6 +17,7 @@ import RedFlagsPanel from '../components/RedFlagsPanel'
 import VolatilityPanel from '../components/VolatilityPanel'
 import InstitutionalPanel from '../components/InstitutionalPanel'
 import EventBadge from '../components/EventBadge'
+import { BandStrip, MacdHistogram, MacdZeroStrip, IndicatorGroupCard } from '../components/IndicatorGraphics'
 import NewsPanel from '../components/NewsPanel'
 import IndexComparisonControls from '../components/IndexComparisonControls'
 import useIndexComparison from '../hooks/useIndexComparison'
@@ -1954,64 +1955,48 @@ function Instrument() {
                   </span>
                 </div>
 
-                {/* MACD */}
-                {indicators.indicators.macd && (
-                  <>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>MACD Line</span>
-                      <span className={`value ${indicators.indicators.macd.MACD >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.25rem' }}>
-                        {fmtNum(indicators.indicators.macd.MACD)}
-                      </span>
-                      <span className={`label ${macdSignal(indicators.indicators.macd.MACD, indicators.indicators.macd.signal).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {macdSignal(indicators.indicators.macd.MACD, indicators.indicators.macd.signal).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>MACD Signal</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>{fmtNum(indicators.indicators.macd.signal)}</span>
-                      <span className={`label ${macdSignalLineStatus(indicators.indicators.macd.signal).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {macdSignalLineStatus(indicators.indicators.macd.signal).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>MACD Histogram</span>
-                      <span className={`value ${indicators.indicators.macd.histogram >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.25rem' }}>
-                        {fmtNum(indicators.indicators.macd.histogram)}
-                      </span>
-                      <span className={`label ${macdHistSignal(indicators.indicators.macd.histogram).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {macdHistSignal(indicators.indicators.macd.histogram).text}
-                      </span>
-                    </div>
-                  </>
-                )}
-
-                {/* Bollinger Bands */}
-                {indicators.indicators.bollingerBands && (
-                  <>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>BB Upper</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>₹{fmtNum(indicators.indicators.bollingerBands.upper)}</span>
-                      <span className={`label ${bbUpperSignal(indicators.indicators.bollingerBands).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {bbUpperSignal(indicators.indicators.bollingerBands).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>BB Middle</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>₹{fmtNum(indicators.indicators.bollingerBands.middle)}</span>
-                      <span className={`label ${maSignal(indicators.indicators.bollingerBands.middle).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {maSignal(indicators.indicators.bollingerBands.middle).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>BB Lower</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>₹{fmtNum(indicators.indicators.bollingerBands.lower)}</span>
-                      <span className={`label ${bbLowerSignal(indicators.indicators.bollingerBands).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {bbLowerSignal(indicators.indicators.bollingerBands).text}
-                      </span>
-                    </div>
-                  </>
-                )}
               </div>
+
+              {/* MACD and Bollinger are three numbers each, so each gets one card:
+                  the graphic once, the numbers beneath in the order it reads.
+                  The status words are the same functions the separate cards used. */}
+              {(indicators.indicators.macd || indicators.indicators.bollingerBands) && (
+                <div className="grid" style={{ gap: '0.75rem', marginTop: '0.75rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))' }}>
+                  {indicators.indicators.macd && (() => {
+                    const m = indicators.indicators.macd;
+                    const hist = indicators.series?.macd?.histogram;
+                    return (
+                      <IndicatorGroupCard
+                        title="MACD (12, 26, 9)"
+                        cells={[
+                          { title: 'Line', value: fmtNum(m.MACD), valueClass: m.MACD >= 0 ? 'positive' : 'negative', status: macdSignal(m.MACD, m.signal) },
+                          { title: 'Signal', value: fmtNum(m.signal), status: macdSignalLineStatus(m.signal) },
+                          { title: 'Histogram', value: fmtNum(m.histogram), valueClass: m.histogram >= 0 ? 'positive' : 'negative', status: macdHistSignal(m.histogram) },
+                        ]}
+                      >
+                        {Array.isArray(hist) && hist.some(v => v != null)
+                          ? <MacdHistogram values={hist} dates={indicators.series.macd.dates} />
+                          : <MacdZeroStrip macd={m.MACD} signal={m.signal} />}
+                      </IndicatorGroupCard>
+                    );
+                  })()}
+                  {indicators.indicators.bollingerBands && (() => {
+                    const bb = indicators.indicators.bollingerBands;
+                    return (
+                      <IndicatorGroupCard
+                        title="Bollinger Bands (20, 2σ)"
+                        cells={[
+                          { title: 'Lower', value: `₹${fmtNum(bb.lower)}`, status: bbLowerSignal(bb) },
+                          { title: 'Middle', value: `₹${fmtNum(bb.middle)}`, status: maSignal(bb.middle) },
+                          { title: 'Upper', value: `₹${fmtNum(bb.upper)}`, status: bbUpperSignal(bb) },
+                        ]}
+                      >
+                        <BandStrip lower={bb.lower} middle={bb.middle} upper={bb.upper} price={indicators.currentPrice} />
+                      </IndicatorGroupCard>
+                    );
+                  })()}
+                </div>
+              )}
             </section>
           )}
 
