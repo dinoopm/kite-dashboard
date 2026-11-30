@@ -4,6 +4,7 @@ import { useNavigate, Link } from 'react-router-dom'
 import EyeIcon from '../components/EyeIcon'
 import StopProposals from '../components/StopProposals'
 import SignalScore from '../components/SignalScore'
+import { holdingPnl, splitGainsLosses } from '../lib/holdingsPnl'
 
 // X-Ray badge palette — same tones the analytics panels use.
 const XRAY_TONES = {
@@ -199,7 +200,7 @@ function Portfolio() {
       const q = (item.quantity || 0) + (item.t1_quantity || 0);
       const currentValue = q * item.last_price;
       const investment = q * item.average_price;
-      const itemPL = item.pnl !== undefined ? item.pnl : (currentValue - investment);
+      const itemPL = holdingPnl(item); // the same figure the Gain · Loss card sums
       const itemPLPercent = investment ? (itemPL / investment) * 100 : 0;
       const dayChange = item.day_change !== undefined ? item.day_change : (item.last_price - (item.close_price || item.last_price));
       const dayChangePct = item.day_change_percentage !== undefined ? item.day_change_percentage : (item.close_price ? (dayChange / item.close_price) * 100 : 0);
@@ -551,9 +552,13 @@ function Portfolio() {
               return sum + (dayChange * ((Number(h.quantity) || 0) + (Number(h.t1_quantity) || 0)));
             }, 0);
             const todaysReturnPct = currentVal ? ((todaysReturn / (currentVal - todaysReturn)) * 100) : 0;
+            const split = splitGainsLosses(holdings);
+            const inr = (n) => `₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+            const onCost = (n, cost) => (cost ? `${n >= 0 ? '+' : '−'}${Math.abs((n / cost) * 100).toFixed(1)}%` : '—');
 
+            // 200px, not 220: six cards still fit on one row of a laptop screen.
             return (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
                 <div className="glass-panel stat-card" style={{ padding: '1.25rem', borderLeft: '3px solid var(--accent)' }}>
                   <span className="label" style={{ fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px', opacity: 0.7 }}>Total Invested</span>
                   <span className="value" style={{ fontSize: '1.5rem', fontWeight: '700' }}>
@@ -586,6 +591,29 @@ function Portfolio() {
                   <span className={`label ${pl >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '0.8rem', marginTop: '0.25rem' }}>
                     {priv(`(${plPercentage}%)`)}
                   </span>
+                </div>
+
+                {/* Gains and losses: what the net Total Returns is made of */}
+                <div
+                  className="glass-panel stat-card"
+                  data-testid="gain-loss-card"
+                  title={`Sum of the P&L column over every holding in profit, and over every holding at a loss. Together they make Total Returns.\nWinners cost ${priv(inr(split.gainCost))}; losers cost ${priv(inr(split.lossCost))}.${split.flat ? `\n${split.flat} at cost, counted in neither.` : ''}`}
+                  style={{ padding: '1.25rem', borderLeft: '3px solid var(--text-secondary)' }}
+                >
+                  <span className="label" style={{ fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px', opacity: 0.7 }}>Total Gain · Loss</span>
+                  {[
+                    { amount: split.gain, n: split.gainers, cost: split.gainCost, sign: '+', cls: 'positive', word: 'up' },
+                    { amount: split.loss, n: split.losers, cost: split.lossCost, sign: '−', cls: 'negative', word: 'down' },
+                  ].map(r => (
+                    <div key={r.word} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: '0.5rem' }}>
+                      <span className={`value ${r.cls}`} style={{ fontSize: '1.15rem', fontWeight: '700', whiteSpace: 'nowrap' }}>
+                        {priv(`${r.sign}${inr(r.amount)}`)}
+                      </span>
+                      <span className={`label ${r.cls}`} style={{ fontSize: '0.75rem', margin: 0, textTransform: 'none', letterSpacing: 0, whiteSpace: 'nowrap' }}>
+                        {r.n} {r.word} · {priv(onCost(r.amount, r.cost))}
+                      </span>
+                    </div>
+                  ))}
                 </div>
 
                 {/* Today's Returns */}
