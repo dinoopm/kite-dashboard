@@ -30,6 +30,21 @@ const QUADRANT_COLORS = {
   Improving: { bg: 'rgba(59, 130, 246, 0.1)', border: '#3b82f6', text: '#3b82f6', emoji: '🔵' },
 };
 
+// A row the API tags `group: 'theme'` (US physical AI, as ROBO) is a theme,
+// not a sector: its quadrant entries are scored as their own pool, apart from
+// the sector badges under the chart. It plots like any row, with a dashed
+// trail and a tag, so nobody reads it as one more sector.
+const isTheme = (sector) => sector?.group === 'theme';
+const THEME_DASH = '7 5';
+const THEME_NOTE = 'Theme, not a sector — scored apart from the sectors';
+const ThemeTag = () => (
+  <span style={{
+    fontSize: '0.6rem', fontWeight: 700, letterSpacing: '0.4px', textTransform: 'uppercase',
+    border: '1px dashed currentColor', borderRadius: '3px', padding: '0 0.25rem', marginLeft: '0.35rem',
+    color: 'var(--text-secondary)', verticalAlign: 'middle',
+  }}>theme</span>
+);
+
 const generateSmoothPath = (points) => {
   if (points.length === 0) return '';
   if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
@@ -517,7 +532,8 @@ export default function RRGChart({
 
               return (
                 <g key={sector.key} style={{ opacity: focusKey && focusKey !== sector.key ? 0.12 : 1, transition: 'opacity 0.2s ease' }}>
-                  <path d={pathD} fill="none" stroke={color} strokeWidth="2.5" opacity="0.85" strokeLinejoin="round" strokeLinecap="round" />
+                  <path d={pathD} fill="none" stroke={color} strokeWidth="2.5" opacity="0.85" strokeLinejoin="round" strokeLinecap="round"
+                    strokeDasharray={isTheme(sector) ? THEME_DASH : undefined} data-group={sector.group || 'sector'} />
                   {points.map((p, i) => {
                     const isLatest = i === points.length - 1;
                     return (
@@ -530,7 +546,7 @@ export default function RRGChart({
                           setHoverKey(sector.key);
                           const rect = rrgContainerRef.current?.getBoundingClientRect();
                           setRrgTooltip({
-                            name: sector.name, subtitle: subtitleFn(sector),
+                            name: sector.name, subtitle: subtitleFn(sector), theme: isTheme(sector),
                             rsRatio: p.rsRatio, rsMomentum: p.rsMomentum,
                             date: p.date, quadrant: getQuadrantLabel(p.rsRatio, p.rsMomentum),
                             color, x: e.clientX - (rect?.left || 0), y: e.clientY - (rect?.top || 0)
@@ -574,6 +590,11 @@ export default function RRGChart({
                 {rrgTooltip.subtitle}
               </div>
             )}
+            {rrgTooltip.theme && (
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '0.3rem', fontStyle: 'italic' }}>
+                {THEME_NOTE}
+              </div>
+            )}
             <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
               Week of {new Date(rrgTooltip.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
             </div>
@@ -610,6 +631,12 @@ export default function RRGChart({
           <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
             Showing {visibleCount} of {rrg.sectors.length} sectors — click to toggle
           </span>
+          {rrg.sectors.some(isTheme) && (
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+              <svg width="26" height="6" aria-hidden="true"><line x1="0" y1="3" x2="26" y2="3" stroke="currentColor" strokeWidth="2" strokeDasharray={THEME_DASH} /></svg>
+              Dashed: a theme, scored apart from the sectors
+            </span>
+          )}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '0.5rem' }}>
           {Object.entries(sectorsByQuadrant).map(([quadrant, sectors]) => {
@@ -629,7 +656,7 @@ export default function RRGChart({
                     return (
                       <button key={s.key}
                         onClick={() => setRrgHidden(prev => ({ ...prev, [s.key]: !prev[s.key] }))}
-                        title={subtitle ? `${label} — ${subtitle}` : label}
+                        title={[label, subtitle, isTheme(s) ? THEME_NOTE : null].filter(Boolean).join(' — ')}
                         style={{
                           display: 'flex', alignItems: subtitle ? 'flex-start' : 'center', gap: '0.4rem',
                           padding: '0.2rem 0.4rem', borderRadius: '4px', border: 'none',
@@ -641,7 +668,7 @@ export default function RRGChart({
                       >
                         <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: hidden ? 'var(--text-secondary)' : color, display: 'inline-block', flexShrink: 0, marginTop: subtitle ? '0.3rem' : 0 }} />
                         <span style={{ minWidth: 0 }}>
-                          <span style={{ display: 'block' }}>{label}</span>
+                          <span style={{ display: 'block' }}>{label}{isTheme(s) && <ThemeTag />}</span>
                           {subtitle && (
                             <span style={{
                               display: 'block', fontSize: '0.68rem', color: 'var(--text-secondary)',

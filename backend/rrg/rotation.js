@@ -42,7 +42,11 @@ const MIN_WEEKS = 12;  // …spread over at least this many distinct weeks
 
 const QUADRANTS = ['Leading', 'Weakening', 'Lagging', 'Improving'];
 const DIRECTION = { Leading: 'bullish', Improving: 'bullish', Weakening: 'bearish', Lagging: 'bearish' };
-const signalName = (market, quadrant) => `${market.toLowerCase()}_rrg_enter_${quadrant.toLowerCase()}`;
+// `group` names a pool scored apart from the default one — rrg/universe.js's
+// themes, 'theme' → us_rrg_theme_enter_leading. Without it the names are the
+// ones the sector rows have always had.
+const signalName = (market, quadrant, group = null) =>
+  `${market.toLowerCase()}_rrg_${group ? `${group}_` : ''}enter_${quadrant.toLowerCase()}`;
 
 // Changes when the entry rule or the RRG arithmetic changes.
 const RULE_VERSION = ruleFingerprint('rrg-rotation', [
@@ -133,11 +137,14 @@ function headlineFor(rows, { direction, benchmark, weeks, source }) {
  *
  * @param {Object<string, Array>} dailyBySymbol  daily bars per sector symbol
  * @param {Array} benchDaily                     the benchmark's daily bars
- * @param {Object} opts  { market, benchmark, now, labels, recorded }
+ * @param {Object} opts  { market, benchmark, now, labels, recorded, group }
  *   recorded: [{ signal, symbol, date }] rows read back from signal_emissions,
  *   scored separately and never pooled with the reconstruction.
+ *   group: a pool scored apart from the default one (see signalName). Its
+ *   signals carry their own names, so neither pool's rows can absorb the
+ *   other's entries or recorded rows.
  */
-function scoreRotation(dailyBySymbol, benchDaily, { market = 'US', benchmark = 'SPY', now = new Date(), recorded = [] } = {}) {
+function scoreRotation(dailyBySymbol, benchDaily, { market = 'US', benchmark = 'SPY', now = new Date(), recorded = [], group = null } = {}) {
   const done = (w) => weekComplete(w.date, now);
   const benchWeekly = resampleToWeekly(benchDaily).filter(done);
   const weeklyBySymbol = {};
@@ -164,7 +171,8 @@ function scoreRotation(dailyBySymbol, benchDaily, { market = 'US', benchmark = '
     });
     const weeks = new Set(resolved.map(e => e.date)).size;
     return {
-      signal: signalName(market, quadrant), quadrant, direction: DIRECTION[quadrant], source, ruleVersion: RULE_VERSION,
+      signal: signalName(market, quadrant, group), quadrant, direction: DIRECTION[quadrant], source, ruleVersion: RULE_VERSION,
+      ...(group ? { group } : {}),
       firings: emissions.length, symbols: new Set(emissions.map(e => e.symbol)).size, weeks,
       firstFired: emissions.length ? emissions.map(e => e.date).sort()[0] : null,
       horizons,
@@ -175,11 +183,11 @@ function scoreRotation(dailyBySymbol, benchDaily, { market = 'US', benchmark = '
   const signals = [];
   for (const quadrant of QUADRANTS) {
     signals.push(build(quadrant, entriesByQuadrant[quadrant], 'reconstructed'));
-    const name = signalName(market, quadrant);
+    const name = signalName(market, quadrant, group);
     signals.push(build(quadrant, recorded.filter(r => r.signal === name), 'recorded'));
   }
   return {
-    market, benchmark, ruleVersion: RULE_VERSION,
+    market, benchmark, ruleVersion: RULE_VERSION, ...(group ? { group } : {}),
     params: { horizonWeeks: HORIZON_WEEKS, headlineWeeks: HEADLINE_WEEKS, cooldownWeeks: COOLDOWN_WEEKS, minN: MIN_N, minWeeks: MIN_WEEKS },
     coverage: { sectors, firstWeek, lastWeek },
     signals,

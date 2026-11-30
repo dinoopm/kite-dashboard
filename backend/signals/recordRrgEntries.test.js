@@ -41,6 +41,21 @@ test('writes nothing once the next week has opened', async () => {
   assert.equal(rows.length, 0);
 });
 
+// The theme pool (rrg/universe.js) is recorded under names of its own, so the
+// scorecard reads it back apart from the sectors.
+test('a theme entry is written under the theme name, and says so in its meta', async () => {
+  const { db, rows } = database();
+  const robo = [{ symbol: 'ROBO', date: week, from: 'Lagging', to: 'Improving', rsRatio: 98.7, rsMomentum: 100.6 }];
+  assert.equal((await recordRrgEntries(robo, { ...opts(db, '2026-11-14T02:00:00Z'), group: 'theme' })).saved, 1);
+  assert.deepEqual(rows.map(r => [r.signal, r.symbol, r.snap_date]), [['us_rrg_theme_enter_improving@rrg-test', 'ROBO', week]]);
+  assert.equal(rows[0].meta.group, 'theme');
+  assert.equal(rows[0].meta.signal, 'us_rrg_theme_enter_improving');
+  // The sector rows keep the shape they always had: no group key.
+  const sectorDb = database();
+  await recordRrgEntries(entries, opts(sectorDb.db, '2026-11-14T02:00:00Z'));
+  assert.ok(sectorDb.rows.every(r => !('group' in r.meta)));
+});
+
 test('ignores entries from any other week, and an empty week is not an error', async () => {
   const { db, rows } = database();
   const r = await recordRrgEntries([{ ...entries[0], date: '2026-11-06' }], opts(db, '2026-11-14T02:00:00Z'));

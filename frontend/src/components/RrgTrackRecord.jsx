@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import SignalScore from './SignalScore'
+import { entryFor } from '../lib/rrgTrackRecord'
+import { INDICES } from '../lib/usIndicesList'
 
 // ─── Track record of RRG rotation, beside the chart that invites the reading ──
 //
@@ -10,7 +12,10 @@ import SignalScore from './SignalScore'
 // different charts:
 //
 //   us-sectors   the US sector ETFs against SPY. Scored: GET /api/rrg/scorecard
-//                (backend/rrg), four badges, one per quadrant entered.
+//                (backend/rrg), four badges, one per quadrant entered. Below
+//                them, a second row for the themes on the same chart
+//                (physical AI as ROBO), scored as their own pool — and far
+//                too few entries to judge, which the badges say.
 //   in-sectors   the Indian sector indices. Registered but blocked, so the
 //                badge is the registry's "cannot be scored yet".
 //   (default)    a drill-down's stocks against their sector. Never measured;
@@ -27,22 +32,6 @@ function loadRotationScorecard() {
       .finally(() => { inflight = null })
   }
   return inflight
-}
-
-// Recorded evidence wins once it can speak; until then the reconstruction is
-// shown, and the tooltip says how far the recorded half has got.
-const SPEAKS = new Set(['positive', 'negative', 'held', 'refuted'])
-function entryFor(card, quadrant) {
-  const name = `us_rrg_enter_${quadrant.toLowerCase()}`
-  const recon = card.signals.find(s => s.signal === name && s.source === 'reconstructed')
-  const rec = card.signals.find(s => s.signal === name && s.source === 'recorded')
-  const recordedSpeaks = rec && (SPEAKS.has(rec.headline.state) || /no clear edge/.test(rec.headline.text))
-  const shown = recordedSpeaks ? rec : recon
-  if (!shown) return null
-  const other = recordedSpeaks
-    ? `Reconstructed history: ${recon?.headline.text || 'unavailable'}.`
-    : `Recorded live so far: ${rec?.firings || 0} entr${rec?.firings === 1 ? 'y' : 'ies'} — not yet enough to judge by itself.`
-  return { ...shown, headline: { ...shown.headline, detail: `${shown.description ? `${shown.description}\n\n` : ''}${shown.headline.detail}\n\n${other}` } }
 }
 
 const NOT_MEASURED = {
@@ -76,18 +65,33 @@ export default function RrgTrackRecord({ scope, benchmarkLabel }) {
 
   const p = card.params
   const years = `${card.coverage.firstWeek?.slice(0, 4)}–${card.coverage.lastWeek?.slice(0, 4)}`
+  const themes = card.themes?.keys?.length ? card.themes : null
+  const themeName = (key) => INDICES.find(r => r.key === key)?.name || key
   return (
-    <div style={row}>
-      <span title={(card.notes || []).join('\n')} style={{ cursor: 'help' }}>
-        Does rotation predict? Median return vs {card.benchmark}, {p.headlineWeeks} weeks after a sector entered each quadrant ({years}):
-      </span>
-      {QUADRANTS.map(q => {
-        const entry = entryFor(card, q)
-        return entry ? <SignalScore key={q} signal={entry.signal} market="US" entry={entry} label={q} /> : null
-      })}
-      {benchmarkLabel && benchmarkLabel !== card.benchmark && (
-        <span>Measured against {card.benchmark} only — not against {benchmarkLabel}.</span>
+    <>
+      <div style={row}>
+        <span title={(card.notes || []).join('\n')} style={{ cursor: 'help' }}>
+          Does rotation predict? Median return vs {card.benchmark}, {p.headlineWeeks} weeks after a sector entered each quadrant ({years}):
+        </span>
+        {QUADRANTS.map(q => {
+          const entry = entryFor(card, q)
+          return entry ? <SignalScore key={q} signal={entry.signal} market="US" entry={entry} label={q} /> : null
+        })}
+        {benchmarkLabel && benchmarkLabel !== card.benchmark && (
+          <span>Measured against {card.benchmark} only — not against {benchmarkLabel}.</span>
+        )}
+      </div>
+      {themes && (
+        <div style={{ ...row, marginTop: '0.45rem' }} data-testid="rrg-theme-track-record">
+          <span title="A theme is not a sector. Its quadrant entries are scored as a pool of their own and never added into the sector badges above. One fund enters each quadrant a handful of times in nine years, so these will read too few to judge for a long time." style={{ cursor: 'help' }}>
+            Theme, scored apart from the sectors — {themes.keys.map(themeName).join(', ')}:
+          </span>
+          {QUADRANTS.map(q => {
+            const entry = entryFor(card, q, themes.group)
+            return entry ? <SignalScore key={q} signal={entry.signal} market="US" entry={entry} label={q} /> : null
+          })}
+        </div>
       )}
-    </div>
+    </>
   )
 }

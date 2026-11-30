@@ -47,7 +47,9 @@ const US_RRG_BENCHMARKS = [
   { value: 'RSP', label: 'S&P 500 Equal Weight' },
   { value: 'QQQ', label: 'Nasdaq 100 (Growth/Risk)' },
 ];
-const US_DEFAULT_VISIBLE = ['XLK', 'XLF', 'XLV', 'XLE', 'XLY', 'SMH', 'XLI', 'XLC'];
+// ROBO is the physical-AI theme (dashed on the chart, scored apart from the
+// sectors); visible by default because it was added to be looked at.
+const US_DEFAULT_VISIBLE = ['XLK', 'XLF', 'XLV', 'XLE', 'XLY', 'SMH', 'XLI', 'XLC', 'ROBO'];
 
 
 

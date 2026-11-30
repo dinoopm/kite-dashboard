@@ -100,3 +100,43 @@ describe('scoreRotation', () => {
     assert.ok(require('../signals/registry').signalMeta('us_rrg_enter_lagging'));
   });
 });
+
+// The theme pool (rrg/universe.js) goes through the same scorer under names of
+// its own. If the names collided, a theme's six entries would be counted into
+// the sectors' two hundred — or, read from the other side, borrow them.
+describe('a pool scored apart (themes)', () => {
+  const u = universe();
+  const now = new Date('2030-01-01T00:00:00Z');
+  const sectors = scoreRotation({ AAA: u.sectors.AAA, BBB: u.sectors.BBB }, u.bench, { now });
+  const theme = scoreRotation({ CCC: u.sectors.CCC }, u.bench, { now, group: 'theme' });
+
+  test('carries its own names, every one registered, and says which pool it is', () => {
+    assert.equal(signalName('US', 'Leading', 'theme'), 'us_rrg_theme_enter_leading');
+    assert.equal(theme.group, 'theme');
+    assert.equal(theme.signals.length, 8);
+    const { signalMeta } = require('../signals/registry');
+    for (const s of theme.signals) {
+      assert.match(s.signal, /^us_rrg_theme_enter_(leading|weakening|lagging|improving)$/);
+      assert.equal(s.group, 'theme');
+      assert.ok(signalMeta(s.signal), `${s.signal} is not registered`);
+      assert.equal(signalMeta(s.signal).scoredBy, '/api/rrg/scorecard');
+    }
+    // The default pool's rows are exactly as they were: no group key at all.
+    assert.ok(sectors.signals.every(s => !('group' in s) && /^us_rrg_enter_/.test(s.signal)));
+    assert.ok(!('group' in sectors));
+  });
+
+  test('the same rule version — one detector, two pools', () => {
+    assert.equal(theme.ruleVersion, sectors.ruleVersion);
+  });
+
+  test("never scores the other pool's recorded rows", () => {
+    const fired = theme.signals.find(s => s.source === 'reconstructed' && s.firings > 0);
+    const asSector = { signal: fired.signal.replace('_theme', ''), symbol: 'CCC', date: fired.firstFired };
+    const asTheme = { signal: fired.signal, symbol: 'CCC', date: fired.firstFired };
+    const t = scoreRotation({ CCC: u.sectors.CCC }, u.bench, { now, group: 'theme', recorded: [asSector] });
+    assert.equal(t.signals.find(s => s.signal === fired.signal && s.source === 'recorded').firings, 0);
+    const s = scoreRotation({ AAA: u.sectors.AAA, BBB: u.sectors.BBB }, u.bench, { now, recorded: [asTheme] });
+    assert.ok(s.signals.filter(x => x.source === 'recorded').every(x => x.firings === 0));
+  });
+});

@@ -109,9 +109,28 @@ export const INDICES = [
   // ~$112M and is weighted toward Tesla, Rivian and analog chips, so "how did
   // clean energy do" would partly read "how did Tesla do". TAN is solar only.
   { key: "ICLN", name: "Clean Energy", category: "sector" },
+  // ─── Physical AI — a theme scored apart from the sectors ──────────────────
+  // There is no physical-AI fund with the history an RRG needs: a point needs
+  // 77 weeks behind it, and on 2026-11-26 KOID (KraneShares humanoid &
+  // embodied intelligence, launched 2025-06) had 2 points and WDRN (WisdomTree
+  // physical AI, 2026-05) none. ROBO tracks the ROBO Global Robotics &
+  // Automation Index (~80 names, near equal-weight, ~$10M/day, bars from 2016
+  // here), and over KOID's 77 weeks its weekly excess over SPY moved with
+  // KOID's more closely (r = 0.82) than any other long-history fund: BOTZ
+  // 0.77, ARKQ 0.62, ROBT 0.47. ARKQ and HUMN are active, which rule 1 above
+  // excludes. Named for what it tracks first, for the reason QTUM was renamed.
+  //
+  // rrgGroup "theme": on the RRG it plots like any row but is scored as its
+  // own pool (us_rrg_theme_enter_*), because adding it to the sector pool
+  // would change every sector row's numbers. The eight thematic rows above
+  // predate that split. See backend/rrg/universe.js.
+  { key: "ROBO", name: "Robotics & Automation (Physical AI)", category: "sector", rrgGroup: "theme" },
 ];
 
 // Keep rotation coverage aligned with the visible list. WQTM still lacks the
-// multi-quarter history required by the existing RRG universe.
-export const US_RRG_KEYS = INDICES.filter(row => row.category === 'sector' && row.key !== 'WQTM').map(row => row.key)
-export const US_RRG_SECURITIES = US_RRG_KEYS.join(',')
+// multi-quarter history required by the existing RRG universe. Themes plot on
+// the same chart, so the chart asks for both lists; only the first is the
+// sector pool the us_rrg_enter_* rows are scored over.
+export const US_RRG_KEYS = INDICES.filter(row => row.category === 'sector' && row.key !== 'WQTM' && !row.rrgGroup).map(row => row.key)
+export const US_RRG_THEME_KEYS = INDICES.filter(row => row.rrgGroup === 'theme').map(row => row.key)
+export const US_RRG_SECURITIES = [...US_RRG_KEYS, ...US_RRG_THEME_KEYS].join(',')

@@ -579,6 +579,17 @@ const RECORDED_SIGNALS = [
     description: `A US sector ETF's weekly RRG point entered ${q} against SPY, having been outside it for the previous four completed weeks. ${what}`,
   })),
 
+  // The same four claims for the RRG's theme pool (rrg/universe.js
+  // US_RRG_THEME_KEYS — physical AI, as ROBO, from 2026-11-26), under names of
+  // their own so the sector rows above never absorb a theme's entries. Same
+  // detector, same rule version, same scorer; only the pool differs. One fund
+  // enters each quadrant a handful of times in nine years, so these read "too
+  // few to judge" — visibly unvalidated, which is what they are.
+  ...['Leading', 'Improving', 'Weakening', 'Lagging'].map(q => ({
+    name: `us_rrg_theme_enter_${q.toLowerCase()}`, label: `RRG theme: entered ${q}`, source: 'recorded', market: 'US', minBars: 81,
+    direction: q === 'Leading' || q === 'Improving' ? 'bullish' : 'bearish', scoredBy: '/api/rrg/scorecard',
+    description: `A US theme ETF on the RRG (physical AI, as ROBO — robotics & automation) entered ${q} against SPY, having been outside it for the previous four completed weeks. Scored as its own pool, apart from the sector ETFs.`,
+  })),
   // The lime bars on an index's Signal Engine chart. Same detector as
   // volume_thrust, on NSE's index volume — but an index's volume is a sum over
   // 50 to 500 stocks, so it is scored apart (signals/indexThrust.js) from NSE's

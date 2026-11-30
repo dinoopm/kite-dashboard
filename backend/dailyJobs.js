@@ -228,21 +228,29 @@ async function runRrgRecording(decision) {
   const { fetchBarsMulti } = require('./alpacaData');
   const { entriesForWeek, RULE_VERSION } = require('./rrg/rotation');
   const { resampleToWeekly, weekComplete } = require('./rrg/series');
-  const { US_RRG_KEYS, US_RRG_BENCHMARK } = require('./rrg/universe');
+  const { US_RRG_KEYS, US_RRG_THEME_KEYS, US_RRG_BENCHMARK } = require('./rrg/universe');
+  const { recordRrgEntries } = require('./signals/record');
   // Three years: a point needs 77 weeks behind it and an entry four more.
   const start = new Date(); start.setFullYear(start.getFullYear() - 3);
-  const bars = await fetchBarsMulti([US_RRG_BENCHMARK, ...US_RRG_KEYS], start);
+  const bars = await fetchBarsMulti([US_RRG_BENCHMARK, ...US_RRG_KEYS, ...US_RRG_THEME_KEYS], start);
   const bench = bars[US_RRG_BENCHMARK] || [];
   const settled = resampleToWeekly(bench).filter(w => weekComplete(w.date));
   // The week's bars must actually be in the feed. "No entries" and "no data
   // yet" both come back empty, and only the first may mark the week handled.
   if (settled[settled.length - 1]?.date !== decision.week) return { skipped: 'week not in the price feed yet', week: decision.week, handled: false };
-  const sectors = Object.fromEntries(US_RRG_KEYS.filter(k => bars[k]?.length).map(k => [k, bars[k]]));
-  const entries = entriesForWeek(sectors, bench, decision.week);
-  const r = await require('./signals/record').recordRrgEntries(entries, {
-    week: decision.week, market: 'US', benchmark: US_RRG_BENCHMARK, ruleVersion: RULE_VERSION, deadline: decision.deadline,
-  });
-  return { ...r, handled: true, moves: entries.map(e => `${e.symbol} ${e.from}→${e.to}`) };
+  const pick = (keys) => Object.fromEntries(keys.filter(k => bars[k]?.length).map(k => [k, bars[k]]));
+  const opts = { week: decision.week, market: 'US', benchmark: US_RRG_BENCHMARK, ruleVersion: RULE_VERSION, deadline: decision.deadline };
+  const entries = entriesForWeek(pick(US_RRG_KEYS), bench, decision.week);
+  const r = await recordRrgEntries(entries, opts);
+  // Themes are recorded under their own names (us_rrg_theme_enter_*), the
+  // same weekend and by the same rule, so the scorecard reads them back as a
+  // pool of their own. See rrg/universe.js.
+  const themeEntries = entriesForWeek(pick(US_RRG_THEME_KEYS), bench, decision.week);
+  const t = await recordRrgEntries(themeEntries, { ...opts, group: 'theme' });
+  return {
+    ...r, saved: (r.saved || 0) + (t.saved || 0), entries: (r.entries || 0) + (t.entries || 0), themeSaved: t.saved || 0,
+    handled: true, moves: [...entries, ...themeEntries].map(e => `${e.symbol} ${e.from}→${e.to}`),
+  };
 }
 
 /**

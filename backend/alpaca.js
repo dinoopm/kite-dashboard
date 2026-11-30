@@ -493,7 +493,12 @@ router.get('/vcp/:symbol', async (req, res) => {
 // out three times, and a sector added to one copy and not the others would
 // plot on the chart without ever being recorded. WQTM is deliberately absent:
 // its ~10 months of history cannot fill the multi-quarter window.
-const { US_RRG_KEYS: RRG_US_KEYS } = require('./rrg/universe');
+//
+// Themes (ROBO, for physical AI) plot on the same chart and come back tagged
+// `group: 'theme'`: their quadrant entries are scored as a pool of their own,
+// never added into the sector rows, and the chart draws them so you can tell.
+const { US_RRG_KEYS: RRG_US_KEYS, US_RRG_THEME_KEYS: RRG_US_THEME_KEYS } = require('./rrg/universe');
+const RRG_US_THEMES = new Set(RRG_US_THEME_KEYS);
 const { rrgSeries, quadrantOf } = require('./rrg/series');
 
 // Labels for everything the US pages can show (indices, sectors, industries,
@@ -515,6 +520,10 @@ const US_LABELS = {
   QTUM: 'Quantum & Machine Learning', WQTM: 'Quantum Computing (pure)',
   HYDR: 'Hydrogen Energy', REMX: 'Rare Earth Metals', URA: 'Uranium',
   ICLN: 'Clean Energy',
+  // What the fund tracks first, the theme it stands in for second: ROBO is a
+  // robotics & automation index, not a "physical AI" one (none with the
+  // history exists yet — see rrg/universe.js).
+  ROBO: 'Robotics & Automation (Physical AI)',
 };
 
 // Curated top holdings per ETF (drilldown constituents). Broad indices drill
@@ -660,7 +669,7 @@ router.get('/historical-full/:symbol', async (req, res) => {
 router.get('/rrg', async (req, res) => {
   try {
     const benchmark = (req.query.benchmark || 'SPY').toUpperCase();
-    let keys = RRG_US_KEYS;
+    let keys = [...RRG_US_KEYS, ...RRG_US_THEME_KEYS];
     if (req.query.securities) {
       const raw = decodeURIComponent(req.query.securities);
       keys = (raw.startsWith('[') ? JSON.parse(raw) : raw.split(',')).map(s => String(s).trim().toUpperCase());
@@ -683,7 +692,7 @@ router.get('/rrg', async (req, res) => {
 
       const latest = series[series.length - 1];
       const quadrant = quadrantOf(latest.rsRatio, latest.rsMomentum);
-      sectors.push({ name: labelFor(key), key, token: key, quadrant, series });
+      sectors.push({ name: labelFor(key), key, token: key, quadrant, series, ...(RRG_US_THEMES.has(key) ? { group: 'theme' } : {}) });
     }
 
     const ready = sectors.length >= Math.min(keys.length, Math.ceil(keys.length * 0.7));
@@ -706,10 +715,13 @@ const mkConstituent = (s, name) => ({ key: s, symbol: s, token: s, tradingsymbol
 
 // Industry/thematic ETFs whose drilldown shows real, full membership fetched
 // live (see etfHoldings.js). Broad indices and GICS sector ETFs are handled
-// above and intentionally excluded.
+// above and intentionally excluded. ROBO is here so its RRG dot drills into
+// something rather than a 404; it comes from StockAnalysis (top ~25 by
+// weight), and many of its ~80 names are Japanese and European listings that
+// US data cannot price, so its Stocks tab is the US-priceable slice.
 const LIVE_HOLDINGS_FUNDS = new Set([
   'SMH', 'XBI', 'KRE', 'ITB', 'XOP', 'XRT', 'IYT', 'GDX', 'IGV', 'DIA',
-  'CIBR', 'UFO', 'ITA', 'QTUM', 'WQTM', 'HYDR', 'REMX', 'URA', 'ICLN',
+  'CIBR', 'UFO', 'ITA', 'QTUM', 'WQTM', 'HYDR', 'REMX', 'URA', 'ICLN', 'ROBO',
 ]);
 
 // Industry/thematic universes the screener can scan in addition to the 11 GICS

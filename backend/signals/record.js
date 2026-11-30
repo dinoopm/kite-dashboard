@@ -294,17 +294,22 @@ async function recordRiskRegime(snapshot, { db = supabase, now = () => new Date(
  * promises it does not; past the deadline the week is left to the
  * reconstruction, where it belongs. Insert-only on (signal, week, symbol), so
  * a re-run over the same weekend is a no-op.
+ *
+ * `group` writes a pool scored apart from the sectors (rrg/universe.js themes)
+ * under its own names — us_rrg_theme_enter_* — named by the same function the
+ * scorer reads them back with.
  */
-async function recordRrgEntries(entries, { week, market = 'US', benchmark = 'SPY', ruleVersion, deadline, db = supabase, now = () => new Date() } = {}) {
+async function recordRrgEntries(entries, { week, market = 'US', benchmark = 'SPY', group = null, ruleVersion, deadline, db = supabase, now = () => new Date() } = {}) {
   if (!week || !ruleVersion) throw new Error('recordRrgEntries needs a week and a rule version');
+  const { signalName } = require('../rrg/rotation');
   const at = now();
   if (deadline && at.getTime() >= new Date(deadline).getTime()) return { saved: 0, week, skipped: 'past the next open — left to the reconstruction' };
   const mine = (entries || []).filter(e => e.date === week);
   if (!mine.length) return { saved: 0, week, entries: 0 };
   const captured = at.toISOString();
   const rows = mine.map(e => versionEmission({
-    signal: `${market.toLowerCase()}_rrg_enter_${e.to.toLowerCase()}`, symbol: e.symbol, snap_date: week, source: 'recorded',
-    meta: { market, benchmark, from: e.from, to: e.to, asOf: week, capturedAt: captured },
+    signal: signalName(market, e.to, group), symbol: e.symbol, snap_date: week, source: 'recorded',
+    meta: { market, benchmark, ...(group ? { group } : {}), from: e.from, to: e.to, asOf: week, capturedAt: captured },
   }, ruleVersion, { rsRatio: e.rsRatio, rsMomentum: e.rsMomentum, previousWeek: e.prev || null, availableAt: captured }));
   const written = await db.from('signal_emissions').upsert(rows, { onConflict: 'signal,snap_date,symbol', ignoreDuplicates: true }).select('signal');
   if (written.error) throw new Error('RRG entries could not be recorded');
