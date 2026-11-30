@@ -33,6 +33,7 @@ test('scores versions and evidence sources separately without broker or database
   const bars = Array.from({ length: 23 }, (_, i) => ({ date: i === 0 ? '2026-10-05' : `later-${i}`, close: 100 + i, low: 95 + i }));
   const result = await runSignalScorecard({
     fetchRows: async () => emissions,
+    indexThrust: () => ({ signal: 'index_volume_thrust', firings: 0, headline: { state: 'no-data' } }),
     context: async () => ({ seriesBySymbol: { A: bars }, calendar: bars.map(bar => bar.date), calendarGaps: [], benchmark: bars, benchmarkSymbol: 'FIXTURE' }),
   });
   const groups = result.signals.filter(signal => signal.signal === 'breakout_20d');
@@ -117,7 +118,7 @@ describe('headline', () => {
 test('US market severity emissions stay unvalidated and are never scored on an Indian calendar', async () => {
   const { runSignalScorecard } = require('./scorecard');
   let contextCalls = 0;
-  const result = await runSignalScorecard({ fetchRows: async () => [{ signal: 'us_risk_severity', date: '2026-10-27', symbol: 'SPY', source: 'recorded', ruleVersion: 'v1' }], context: async () => { contextCalls++; throw Error('Must not use NIFTY'); } });
+  const result = await runSignalScorecard({ indexThrust: () => ({ signal: 'index_volume_thrust', firings: 0, headline: { state: 'no-data' } }), fetchRows: async () => [{ signal: 'us_risk_severity', date: '2026-10-27', symbol: 'SPY', source: 'recorded', ruleVersion: 'v1' }], context: async () => { contextCalls++; throw Error('Must not use NIFTY'); } });
   assert.equal(contextCalls, 0);
   const entry = result.signals.find(s => s.signal === 'us_risk_severity');
   assert.equal(entry.headline.state, 'unscoreable');

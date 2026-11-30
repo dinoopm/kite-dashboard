@@ -578,6 +578,17 @@ const RECORDED_SIGNALS = [
     direction, scoredBy: '/api/rrg/scorecard',
     description: `A US sector ETF's weekly RRG point entered ${q} against SPY, having been outside it for the previous four completed weeks. ${what}`,
   })),
+
+  // The lime bars on an index's Signal Engine chart. Same detector as
+  // volume_thrust, on NSE's index volume — but an index's volume is a sum over
+  // 50 to 500 stocks, so it is scored apart (signals/indexThrust.js) from NSE's
+  // index archive rather than borrowing the stock record, and counted by
+  // session because overlapping indices fire on the same heavy days.
+  {
+    name: 'index_volume_thrust', label: 'Volume thrust on an NSE index', source: 'reconstructed', minBars: 22,
+    scoredBy: '/api/signals/scorecard',
+    description: 'The volume_thrust rule — volume at least 2× its 20-session baseline on an up close, counted on the first day of a run — on an NSE index, using shares traded across the constituents from NSE\'s daily ind_close_all archive. Scored over the indices the app charts, against NIFTY 50, on the archive\'s own calendar; a session on which several indices fire counts once.',
+  },
 ];
 
 const ALL_SIGNALS = [...PRICE_SIGNALS, ...RECORDED_SIGNALS, ...BLOCKED_SIGNALS];

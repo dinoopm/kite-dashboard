@@ -44,6 +44,7 @@ const SCORECARDS = {
   'scorecard-india-picks': 'Indian picks scorecard',
   'scorecard-us-picks': 'US picks scorecard',
   'scorecard-rrg': 'RRG rotation scorecard',
+  'scorecard-index-thrust': 'Index volume thrust (NSE archive)',
   'scorecard-data-health': 'Feed health check',
 };
 

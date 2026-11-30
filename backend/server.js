@@ -1460,6 +1460,21 @@ app.get('/api/positions', async (req, res) => {
   }
 });
 
+// ─── Index volume (NSE) ──────────────────────────────────────────────────────
+// Kite's index candles carry 0 volume; NSE's daily index-close archive has the
+// shares traded across each index's constituents. See indexVolume.js. Needs no
+// Kite session — the archive is public — and answers from a local cache,
+// fetching recent days before replying and the rest in the background.
+app.get('/api/index-volume', async (req, res) => {
+  const symbol = String(req.query.symbol || '').trim();
+  if (!symbol) return res.status(400).json({ error: 'symbol is required, e.g. NIFTY IT' });
+  try {
+    res.json(await require('./indexVolume').getIndexVolume(symbol));
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 app.get('/api/historical/:token', async (req, res) => {
   if (!mcpClient) return res.status(500).json({ error: "MCP not connected" });
   try {

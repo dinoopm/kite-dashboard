@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createChart } from 'lightweight-charts';
 import { hasTradedVolume } from '../lib/volume';
 import { volumeStats, confirmedAt, THRUST_MULT, AVG_PERIOD, CONFIRM_WINDOW } from '../lib/volumeThrust';
+import { wantsIndexVolume, alignIndexVolume, indexVolumeStats, indexVolumeUrl, INDEX_VOLUME_POLL_MS, INDEX_VOLUME_MAX_POLLS } from '../lib/indexVolume';
 import SignalScore from './SignalScore';
 import PriceMeasurementOverlay from './PriceMeasurementOverlay';
 import { createPriceMeasurement } from '../lib/priceMeasurement';
@@ -41,6 +42,7 @@ const VOLUME_COLOR = '#26a69a';
 // times more evidence than exists.
 const THRUST_COLOR = '#a3e635';
 const THRUST_DIM = 'rgba(163,230,53,0.35)';
+const INDEX_VOLUME_NOTE = 'Shares traded across the index’s constituents each session, from NSE’s daily index-close file (Kite reports no volume for an index). Lime bars use the stock volume-thrust rule (2× the 20-day average on an up close), scored separately for indices from NSE’s archive — the badge in the legend is that record, counted by session because overlapping indices fire on the same days. A bar is judged only once its whole 20-day baseline has loaded. The ✓ on buys stays off here.';
 const BB_PERIOD = 20;
 const BB_MULT = 2;
 const SQUEEZE_LOOKBACK = 30;     // "lowest in the last 30 days" window
@@ -105,6 +107,7 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
   const [showVolume, setShowVolume] = useState(true);
   const [hoverRsi, setHoverRsi] = useState(null); // RSI under the crosshair
   const [hoverRvol, setHoverRvol] = useState(null); // relative volume under the crosshair
+  const [indexVol, setIndexVol] = useState(null);   // NSE index volume payload, indices only
 
   const [measurement, setMeasurement] = useState({ active: false, start: null });
   const measurementRef = useRef(null);
@@ -177,6 +180,43 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
   // and mirrors the `volume_thrust` detector in backend/signals/registry.js, so
   // the bars highlighted here are exactly the ones the scorecard has rows for.
   const volume = useMemo(() => volumeStats(bars), [bars]);
+
+  // An index's candles carry no volume (Kite reports 0), so its volume comes
+  // from NSE's daily index-close archive instead — see backend/indexVolume.js.
+  // It is kept OUT of `bars`: everything that reads bars[i].volume — the ✓ on
+  // buys and the volume_thrust badge — stays empty on an index, because those
+  // records are measured on stocks' own volume. The lime bars and the relative
+  // volume readout come from `indexThrust` instead: the same rule, registered
+  // and scored separately as `index_volume_thrust` (backend/signals/
+  // indexThrust.js), so an index's heavy days carry their own record rather
+  // than borrowing the stocks'.
+  useEffect(() => {
+    if (!wantsIndexVolume({ bars, market, symbol })) { setIndexVol(null); return undefined; }
+    const controller = new AbortController();
+    let timer = null, polls = 0;
+    const load = async () => {
+      try {
+        const res = await fetchWithAbort(indexVolumeUrl(symbol), { signal: controller.signal });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+        setIndexVol(json);
+        // Older years are fetched in the background; ask again while they
+        // are — but not while NSE is refusing requests, when nothing moves.
+        if (json.pending > 0 && !json.blockedUntil && ++polls < INDEX_VOLUME_MAX_POLLS) timer = setTimeout(load, INDEX_VOLUME_POLL_MS);
+      } catch (e) {
+        if (e.name !== 'AbortError') setIndexVol(prev => prev || { failed: true, series: [], pending: 0 });
+      }
+    };
+    load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [bars, market, symbol]);
+  const indexVolume = useMemo(() => (indexVol ? alignIndexVolume(bars, indexVol.series, barTimeStr) : []), [bars, indexVol]);
+  const tradedVolume = hasTradedVolume(bars);
+  const hasIndexVolume = !tradedVolume && indexVolume.some(v => v > 0);
+  const volumeAvailable = tradedVolume || hasIndexVolume;
+  const indexThrust = useMemo(() => (hasIndexVolume ? indexVolumeStats(bars, indexVolume) : null), [bars, indexVolume, hasIndexVolume]);
+  // Whichever volume the pane is drawing: the readout and the crosshair read it.
+  const rvolStats = indexThrust || volume;
 
   // Volume confirmation for each Buy: a thrust on the cross bar or within the
   // CONFIRM_WINDOW sessions before it — the question `ma_cross_volume` asks, so
@@ -460,7 +500,7 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
     }
   }, [bb, squeeze, showBB, bars]);
 
-  useEffect(() => { volRatioArrRef.current = volume.ratio; }, [volume]);
+  useEffect(() => { volRatioArrRef.current = rvolStats.ratio; }, [rvolStats]);
 
   // Push (or clear) the volume histogram on toggle / reload.
   //
@@ -475,9 +515,23 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
   // signal that already has rows in signal_emissions.
   // An index has no traded volume — Kite reports 0 on every bar of NIFTY 50 —
   // and hasTradedVolume keeps the series empty there rather than drawing a flat
-  // line along the axis, which would read as "nothing traded".
+  // line along the axis, which would read as "nothing traded". Where NSE's
+  // index volume has arrived it is drawn instead, coloured the same way from
+  // `indexThrust`, and a day the archive lacks is a gap rather than a zero.
   useEffect(() => {
     if (!volumeRef.current) return;
+    if (showVolume && hasIndexVolume && indexThrust) {
+      volumeRef.current.setData(bars.map((b, i) => (indexVolume[i] > 0
+        ? {
+          time: barTime(b),
+          value: indexVolume[i],
+          color: indexThrust.thrust[i] ? THRUST_COLOR
+            : indexThrust.elevated[i] ? THRUST_DIM
+            : b.close >= b.open ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)',
+        }
+        : { time: barTime(b) })));
+      return;
+    }
     if (!showVolume || !hasTradedVolume(bars)) {
       volumeRef.current.setData([]);
       return;
@@ -489,7 +543,7 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
         : volume.elevated[i] ? THRUST_DIM
         : b.close >= b.open ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)',
     })));
-  }, [bars, showVolume, volume]);
+  }, [bars, showVolume, volume, hasIndexVolume, indexVolume, indexThrust]);
 
   // RSI sub-band: push the oscillator and split the price scale so the bottom
   // ~22% is reserved for it; when off, give the candles the full height back.
@@ -646,7 +700,7 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
   // a warm baseline. Coloured only once it clears the threshold, so "1.4×" does
   // not read as a signal.
   let latestRvol = null;
-  for (let i = volume.ratio.length - 1; i >= 0; i--) { if (volume.ratio[i] != null) { latestRvol = volume.ratio[i]; break; } }
+  for (let i = rvolStats.ratio.length - 1; i >= 0; i--) { if (rvolStats.ratio[i] != null) { latestRvol = rvolStats.ratio[i]; break; } }
   const displayRvol = hoverRvol != null ? hoverRvol : latestRvol;
   const rvolReadoutColor = displayRvol != null && displayRvol >= THRUST_MULT ? THRUST_COLOR : 'var(--text-secondary)';
   const atScoredSettings = fastPeriod === SCORED_FAST && slowPeriod === SCORED_SLOW;
@@ -693,13 +747,19 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
           <span style={{ color: BB_COLOR }}>━</span> Bollinger Bands <span style={{ opacity: 0.7 }}>({BB_PERIOD}, {BB_MULT})</span>
         </label>
         <label
-          title={hasTradedVolume(bars) ? undefined : 'This instrument reports no traded volume — indices are calculated, not traded.'}
-          style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: hasTradedVolume(bars) ? 'pointer' : 'not-allowed', fontSize: '0.78rem', color: 'var(--text-secondary)', opacity: hasTradedVolume(bars) ? 1 : 0.5 }}>
-          <input type="checkbox" checked={showVolume && hasTradedVolume(bars)} disabled={!hasTradedVolume(bars)} onChange={e => setShowVolume(e.target.checked)} style={{ accentColor: VOLUME_COLOR, cursor: hasTradedVolume(bars) ? 'pointer' : 'not-allowed', width: '15px', height: '15px' }} />
+          data-testid="volume-toggle"
+          title={tradedVolume ? undefined : hasIndexVolume ? INDEX_VOLUME_NOTE : 'This instrument reports no traded volume — indices are calculated, not traded.'}
+          style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: volumeAvailable ? 'pointer' : 'not-allowed', fontSize: '0.78rem', color: 'var(--text-secondary)', opacity: volumeAvailable ? 1 : 0.5 }}>
+          <input type="checkbox" checked={showVolume && volumeAvailable} disabled={!volumeAvailable} onChange={e => setShowVolume(e.target.checked)} style={{ accentColor: VOLUME_COLOR, cursor: volumeAvailable ? 'pointer' : 'not-allowed', width: '15px', height: '15px' }} />
           <span style={{ color: VOLUME_COLOR }}>▮</span> Volume
-          {!hasTradedVolume(bars) && <span style={{ opacity: 0.8 }}>&nbsp;(none — index)</span>}
-          {showVolume && hasTradedVolume(bars) && displayRvol != null && (
-            <strong style={{ color: rvolReadoutColor }} title={`Volume against its trailing ${AVG_PERIOD}-session average. ${THRUST_MULT}× or more on an up close is a volume thrust — the lime bars.`}>
+          {hasIndexVolume && <span style={{ opacity: 0.8, cursor: 'help' }}>&nbsp;(NSE index — constituents&rsquo; shares{indexVol?.pending > 0 && !indexVol?.blockedUntil ? ', loading older years…' : ''})</span>}
+          {!volumeAvailable && (
+            <span style={{ opacity: 0.8 }} title={indexVol?.blockedUntil ? 'NSE’s archive is refusing requests for now; fetching resumes on its own later.' : undefined}>
+              &nbsp;({indexVol?.blockedUntil && indexVol?.pending > 0 ? 'NSE archive busy — try later' : indexVol?.pending > 0 ? 'loading NSE index volume…' : 'none — index'})
+            </span>
+          )}
+          {showVolume && volumeAvailable && displayRvol != null && (
+            <strong style={{ color: rvolReadoutColor }} title={`Volume against its trailing ${AVG_PERIOD}-session average. ${THRUST_MULT}× or more on a close above the previous close is a volume thrust — the lime bars.${hasIndexVolume ? ' On an index it is scored separately — see the badge in the legend.' : ''}`}>
               &nbsp;{displayRvol.toFixed(2)}×
             </strong>
           )}
@@ -816,10 +876,11 @@ function SignalChart({ token, symbol, fetchUrl, market = 'IN' }) {
         {showBB && <span><span style={{ color: BB_COLOR }}>━</span> Bollinger ({BB_PERIOD}, {BB_MULT})</span>}
         {showBB && <span><span style={{ color: SQUEEZE_COLOR }}>━</span> Squeeze ({SQUEEZE_LOOKBACK}-day bandwidth low)</span>}
         {showRSI && <span><span style={{ color: RSI_COLOR }}>━</span> RSI (14) · 50 = Buy/Sell threshold, 30/70 guides</span>}
-        {showVolume && hasTradedVolume(bars) && (
-          <span>
-            <span style={{ color: THRUST_COLOR }}>▮</span> Volume thrust (≥{THRUST_MULT}× the {AVG_PERIOD}d average on an up close) ·
+        {showVolume && (hasTradedVolume(bars) || hasIndexVolume) && (
+          <span data-testid="thrust-legend">
+            <span style={{ color: THRUST_COLOR }}>▮</span> Volume thrust (≥{THRUST_MULT}× the {AVG_PERIOD}d average, closing above the previous close — not the open, so a red candle that gapped up can still be lime) ·
             <span style={{ color: THRUST_DIM }}> ▮</span> dim = meets the bar but not a fresh call — counted once, not daily
+            {hasIndexVolume && <>{' '}<SignalScore signal="index_volume_thrust" label="on an index" market={market} /></>}
           </span>
         )}
         <span style={{ fontStyle: 'italic', opacity: 0.8 }}>Hover a marker for the trigger detail</span>

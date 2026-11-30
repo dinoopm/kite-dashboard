@@ -21,6 +21,8 @@ const { createClient } = require('../auth/database');
 const { PRICE_RULE_VERSION } = require('./ruleVersions');
 const { fetchAllKeyset, buildMarketContext } = require('./marketSeries');
 const { ALL_SIGNALS, PRICE_SIGNALS, BLOCKED_SIGNALS, signalMeta } = require('./registry');
+const { scoreIndexThrust } = require('./indexThrust');
+const { noteOutcome } = require('../healthLog');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
@@ -163,8 +165,103 @@ function headline(rows, { source, blockedReason, direction = 'bullish', benchmar
   };
 }
 
+/**
+ * The lime bars on an index chart, as one entry. It does not come from
+ * signal_emissions: signals/indexThrust.js measures it on NSE's index archive.
+ *
+ * The headline is counted by SESSION, not by firing. The indices the app
+ * charts overlap — NIFTY 100, 200 and 500 largely hold the same stocks — so
+ * one heavy market day fires a dozen of them, and counting each would be one
+ * fact counted a dozen times, with an n that looks like evidence. The
+ * per-firing figures stay in `perFiring` for anyone who wants them, and the
+ * detail quotes the 10-session one beside the session figure.
+ */
+//
+// Its own line on /status (scorecard-index-thrust): a failure here would
+// otherwise show only as a grey badge on an index chart, which is exactly the
+// kind of quiet failure that check exists to surface.
+function indexThrustEntry(score = scoreIndexThrust, { note = noteOutcome } = {}) {
+  const meta = signalMeta('index_volume_thrust');
+  const base = {
+    signal: 'index_volume_thrust', label: meta?.label || 'Volume thrust on an NSE index', description: meta?.description || null,
+    source: 'reconstructed', market: 'IN', direction: 'bullish', firings: 0, symbols: 0, horizons: [],
+  };
+  let r;
+  try { r = score({ horizons: HORIZONS }); } catch (e) {
+    note('scorecard-index-thrust', { ok: false, error: e.message });
+    return { ...base, headline: { state: 'no-data', text: 'Could not be scored', detail: `The NSE index archive could not be read: ${e.message}` } };
+  }
+  // Still filling is not a failure: the archive arrives in the background.
+  if (!r.available) {
+    note('scorecard-index-thrust', { ok: true, detail: 'index history still loading' });
+    return { ...base, ruleVersion: r.ruleVersion, headline: { state: 'no-data', text: 'Index history loading', detail: r.reason } };
+  }
+  note('scorecard-index-thrust', { ok: true, detail: `${r.firings.length} firings on ${r.sessionsFired} sessions` });
+
+  const rows = Object.entries(r.pooled).map(([horizon, p]) => ({
+    horizon,
+    baselineMedianExcessPct: pct(r.baseline?.[horizon]?.medianExcessPct),
+    baselineHitRateExcessPct: rate(r.baseline?.[horizon]?.hitRateExcess),
+    n: p.sessions,
+    unresolved: p.unresolved,
+    hitRatePct: rate(p.hitRate),
+    medianPct: pct(p.medianPct),
+    meanPct: pct(p.meanPct),
+    nExcess: p.nExcess,
+    medianExcessPct: pct(p.medianExcessPct),
+    meanExcessPct: pct(p.meanExcessPct),
+    hitRateExcessPct: rate(p.hitRateExcess),
+    underSampled: p.sessions < MIN_N,
+    verdict: summarise({ n: p.sessions, medianPct: p.medianPct, medianExcessPct: p.medianExcessPct }, { minN: MIN_N }),
+  }));
+  const perFiring = present(r.stats);
+  let h = headline(rows, { source: 'reconstructed', benchmarkLabel: 'NIFTY 50' });
+  const mid = rows.find(x => x.horizon === '10d');
+  const pf = perFiring.find(x => x.horizon === '10d');
+  // The colour answers "better than an ordinary day?", not "above NIFTY 50?":
+  // these indices sat above NIFTY 50 on most windows regardless, so a thrust
+  // that merely matched that would otherwise show green. Both numbers are in
+  // the text, so the comparison is on the badge itself.
+  const anyDay = mid?.baselineMedianExcessPct;
+  const scored = h.state === 'positive' || h.state === 'negative';
+  const fmt = (x) => `${x > 0 ? '+' : ''}${x}%`;
+  if (scored && anyDay != null) {
+    h = { ...h, state: mid.medianExcessPct > anyDay ? 'positive' : 'negative', text: `${fmt(mid.medianExcessPct)} vs NIFTY 50 over 10d; any session ${fmt(anyDay)} (n=${mid.n})` };
+  }
+  const lead = scored
+    ? [
+      `After a thrust, the median excess over NIFTY 50 across the next 10 sessions was ${fmt(mid.medianExcessPct)}, over ${mid.n} sessions with one (${mid.hitRateExcessPct}% of them beat it).`,
+      anyDay != null ? `On every session, thrust or not, these indices beat NIFTY 50 by a median ${fmt(anyDay)} (${mid.baselineHitRateExcessPct}% of sessions), so a thrust ${mid.medianExcessPct > anyDay ? 'added to' : 'did not improve on'} what holding them did anyway.` : null,
+    ].filter(Boolean).join(' ')
+    : h.state === 'thin'
+      ? `Only ${mid.n} sessions with a thrust have resolved at 10 sessions; ${MIN_N}+ are needed before a direction means anything.`
+      : h.detail;
+  const detail = [
+    lead,
+    `Counted by session: on a day several indices thrust together, their average is one observation. ${r.firings.length} firings across ${r.indicesWithData} charted indices fell on ${r.sessionsFired} sessions, ${r.firstFired} to ${r.lastFired}.`,
+    pf?.nExcess ? `Counting every index separately instead: median 10-session excess ${pf.medianExcessPct}% over ${pf.nExcess} firings.` : null,
+    `Reconstructed from NSE's index archive (${r.period.first} to ${r.period.last}, ${r.period.sessions} sessions), which is not revised, by the detector the stock signal uses. Nothing is recorded live yet.`,
+    r.holes ? `${r.holes} day(s) of the archive could not be used and scoring starts after the last of them.` : null,
+  ].filter(Boolean).join('\n\n');
+
+  return {
+    ...base,
+    ruleVersion: r.ruleVersion,
+    firings: r.firings.length,
+    symbols: r.indicesWithData,
+    sessions: r.sessionsFired,
+    firstFired: r.firstFired,
+    lastFired: r.lastFired,
+    horizons: rows,
+    perFiring,
+    universe: r.universe,
+    period: r.period,
+    headline: { ...h, detail },
+  };
+}
+
 /** Score every signal in the registry. */
-async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildMarketContext } = {}) {
+async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildMarketContext, indexThrust = indexThrustEntry } = {}) {
   // A market-wide US severity observation must never be scored against NIFTY.
   // Blocked entries remain visibly unvalidated in the registry output below.
   const all = (await fetchRows()).filter(row => {
@@ -191,11 +288,15 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
     headline: headline([], { blockedReason: s.blockedReason }),
   }));
 
+  // Measured from the NSE archive on disk, not from signal_emissions, so it is
+  // there whether or not the table has rows.
+  const indexEntry = indexThrust();
+
   if (!groups.size) {
     return {
       params: { horizons: HORIZONS, minN: MIN_N },
       currentRuleVersions,
-      signals: [...blocked],
+      signals: [indexEntry, ...blocked],
       calendarGaps: [],
       caveats: ['signal_emissions is empty — run `node signals/backfill.js` after creating the table (see migrate_signal_emissions.js).'],
       generatedAt: new Date().toISOString(),
@@ -229,6 +330,8 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
       headline: headline(rows, { source, direction: meta?.direction }),
     });
   }
+
+  signals.push(indexEntry);
 
   // Registry entries that have never fired still belong in the output — a
   // signal shipping in the UI with no emissions is a recording bug, and
@@ -267,6 +370,7 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
         : []),
       'Excess is over NIFTY 50. Raw return is shown too, but in a rising market it flatters every signal.',
       'Firings overlap: many symbols fire on the same day for the same market-wide reason, so n overstates how much independent evidence there is.',
+      'index_volume_thrust is measured on NSE\'s index archive rather than signal_emissions, and its headline counts sessions, not firings, because the charted indices overlap.',
       'Entry at the firing day close. Net long-holding returns assume 10 bps fees and 5 bps slippage per side, illustratively; these are not actual broker charges. Adverse moves use subsequent daily lows. Missing lows are unresolved.',
       'Rule versions and recorded/reconstructed sources are measured separately. Legacy rows have unknown rule versions and inputs. A floor of ₹1 crore median daily turnover applies to price detectors.',
       '`reconstructed` signals were recomputed from stored OHLC after the fact — faithful, since bhavcopy is not revised and the detectors are causal, but weaker evidence than `recorded`.',
@@ -276,4 +380,4 @@ async function runSignalScorecard({ fetchRows = fetchEmissions, context = buildM
   };
 }
 
-module.exports = { runSignalScorecard, headline, present, attachMeta, fetchEmissions, HORIZONS, MIN_N };
+module.exports = { runSignalScorecard, indexThrustEntry, headline, present, attachMeta, fetchEmissions, HORIZONS, MIN_N };

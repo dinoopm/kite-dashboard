@@ -56,3 +56,7 @@ backend/data/cnn-fear-greed/
 
 # Job and scorecard outcomes read by the status page (see healthLog.js).
 backend/data/health/
+
+# Cache of NSE's public daily index-close files (see indexVolume.js); rebuilt
+# from the archive on demand, so never backed up or committed.
+backend/data/nse-index-eod/
