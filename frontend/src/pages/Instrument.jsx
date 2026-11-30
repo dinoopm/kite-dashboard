@@ -18,6 +18,8 @@ import VolatilityPanel from '../components/VolatilityPanel'
 import InstitutionalPanel from '../components/InstitutionalPanel'
 import EventBadge from '../components/EventBadge'
 import { BandStrip, MacdHistogram, MacdZeroStrip, IndicatorGroupCard } from '../components/IndicatorGraphics'
+import { explainMacd, explainBollinger } from '../lib/indicatorExplain'
+import { fmtDate } from '../lib/formatDate'
 import NewsPanel from '../components/NewsPanel'
 import IndexComparisonControls from '../components/IndexComparisonControls'
 import useIndexComparison from '../hooks/useIndexComparison'
@@ -1968,6 +1970,8 @@ function Instrument() {
                     return (
                       <IndicatorGroupCard
                         title="MACD (12, 26, 9)"
+                        explainTitle="MACD in plain English"
+                        explain={explainMacd({ macd: m.MACD, signal: m.signal, histogram: m.histogram, series: indicators.series?.macd, fmtDate })}
                         cells={[
                           { title: 'Line', value: fmtNum(m.MACD), valueClass: m.MACD >= 0 ? 'positive' : 'negative', status: macdSignal(m.MACD, m.signal) },
                           { title: 'Signal', value: fmtNum(m.signal), status: macdSignalLineStatus(m.signal) },
@@ -1985,6 +1989,8 @@ function Instrument() {
                     return (
                       <IndicatorGroupCard
                         title="Bollinger Bands (20, 2σ)"
+                        explainTitle="Bollinger Bands in plain English"
+                        explain={explainBollinger({ lower: bb.lower, middle: bb.middle, upper: bb.upper, price: indicators.currentPrice })}
                         cells={[
                           { title: 'Lower', value: `₹${fmtNum(bb.lower)}`, status: bbLowerSignal(bb) },
                           { title: 'Middle', value: `₹${fmtNum(bb.middle)}`, status: maSignal(bb.middle) },

@@ -8,6 +8,8 @@
 //
 // Geometry lives in lib/indicatorGraphics.js (tested); this file only places
 // plain HTML at those percentages, so text stays crisp at any card width.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { bandStripLayout, histogramLayout, zeroStripLayout } from '../lib/indicatorGraphics';
 import { fmtDate } from '../lib/formatDate';
 
@@ -123,10 +125,27 @@ export function MacdZeroStrip({ macd, signal }) {
  * the graphic once, then the numbers beneath it in the order the graphic reads.
  * Each cell keeps the value and status text the old separate cards showed.
  */
-export function IndicatorGroupCard({ title, cells, children }) {
+export function IndicatorGroupCard({ title, cells, children, explain, explainTitle }) {
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef(null);
+  // Stable, so the modal's effect (focus + Escape listener) runs once per
+  // opening rather than on every re-render of the page behind it.
+  const close = useCallback(() => { setOpen(false); buttonRef.current?.focus(); }, []);
   return (
     <div className="glass-panel stat-card" style={{ padding: '1rem', gap: '0.6rem' }}>
-      <span className="label" style={{ fontSize: '0.85rem', marginBottom: 0 }}>{title}</span>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+        <span className="label" style={{ fontSize: '0.85rem', marginBottom: 0 }}>{title}</span>
+        {explain && (
+          <button ref={buttonRef} type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
+            style={{
+              background: 'transparent', border: '1px solid var(--border)', borderRadius: 999, cursor: 'pointer',
+              color: MUTED, fontSize: '0.72rem', padding: '0.2rem 0.65rem', whiteSpace: 'nowrap',
+            }}>
+            Explain
+          </button>
+        )}
+      </div>
+      {open && <ExplainModal title={explainTitle || title} explanation={explain} onClose={close} />}
       {children}
       {/* 6.5rem fits the longest status text ("Bearish (Overbought)" breaks
           onto two lines, and "(OVERBOUGHT)" alone is ~100px). Below three of
@@ -142,5 +161,62 @@ export function IndicatorGroupCard({ title, cells, children }) {
         ))}
       </div>
     </div>
+  );
+}
+
+// A paragraph that opens with a card's own label ("LINE says ...") gets that
+// label in bold, so each status word's rule is easy to find.
+function Paragraph({ text, boldLead }) {
+  const m = boldLead ? /^([A-Z]{3,})\b(.*)$/s.exec(text) : null;
+  return (
+    <p style={{ margin: '0 0 0.7rem', lineHeight: 1.6, fontSize: '0.9rem', color: INK, opacity: 0.92 }}>
+      {m ? <><strong style={{ letterSpacing: '0.04em' }}>{m[1]}</strong>{m[2]}</> : text}
+    </p>
+  );
+}
+
+const SECTIONS = [
+  ['now', 'Right now'],
+  ['what', 'What you are looking at'],
+  ['words', 'About the Bullish / Bearish words'],
+];
+
+/**
+ * Plain-English explanation of one group card, from lib/indicatorExplain.js.
+ * "Right now" comes first because it is what the reader opened it for; the
+ * general description and the caveats about the words follow.
+ */
+export function ExplainModal({ title, explanation, onClose }) {
+  const closeRef = useRef(null);
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  // Portal to <body>: a .glass-panel ancestor would otherwise become the
+  // containing block for the fixed backdrop (same reason as ConvictionModal).
+  return createPortal(
+    <div className="conv-modal-backdrop" onClick={onClose}>
+      <div className="conv-modal" role="dialog" aria-modal="true" aria-labelledby="indicator-explain-title"
+        onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 580 }}>
+        <div className="conv-modal-header">
+          <div id="indicator-explain-title" style={{ fontSize: '1.05rem', fontWeight: 700, color: INK }}>{title}</div>
+          <button ref={closeRef} type="button" className="conv-modal-close" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="conv-modal-body" style={{ paddingTop: '1.1rem' }}>
+          {SECTIONS.map(([key, heading]) => explanation[key]?.length > 0 && (
+            <section key={key} style={{ marginBottom: '0.9rem' }}>
+              <h3 style={{ margin: '0 0 0.55rem', fontSize: '0.7rem', fontWeight: 600, color: MUTED, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                {heading}
+              </h3>
+              {explanation[key].map((t, i) => <Paragraph key={i} text={t} boldLead={key === 'words'} />)}
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
