@@ -24,26 +24,28 @@ require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet
 
 const DRY = process.argv.includes('--dry-run');
 
-const minusDays = (iso, n) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() - n);
-  return d.toISOString().slice(0, 10);
-};
-
-/** The window the gateway would use on D+1 for prices up to D. Pure. */
+/** The factor window for prices up to `bhavLast` — the gateway's, shared. */
 function windowFor(bhavLast) {
-  return { from: minusDays(bhavLast, 29), to: bhavLast };
+  return require('../dailyJobs').picksWindow(bhavLast);
 }
 
 async function main() {
-  const { picksSnapshotDue } = require('../dailyJobs');
+  const { picksSnapshotDue, snapshotWriteProblem } = require('../dailyJobs');
   const state = await picksSnapshotDue();
   console.log(`bhavcopy at ${state.bhavLast}, last snapshot ${state.snapLast} — ${state.due ? 'due' : 'already current'}`);
   if (!state.due && !DRY) return { skipped: 'already current', ...state };
   if (!state.bhavLast) throw new Error('no bhavcopy rows at all');
+  // A late GitHub run is the case this exists for: the 30 Nov slot ran at
+  // 09:32 IST on 1 Dec, inside the next session. Thrown, so the step goes red
+  // — the day is lost, and a green run would hide that. See dailyJobs.
+  const late = snapshotWriteProblem({ bhavLast: state.bhavLast });
+  if (late && !DRY) throw new Error(late);
   const { buildFactorUniverse, saveDailySnapshot } = require('../picks/engine');
   const universe = await buildFactorUniverse(windowFor(state.bhavLast));
+  const wrong = snapshotWriteProblem({ bhavLast: state.bhavLast, snapDate: universe.period?.fiftyTwoSnapshotDate || null });
+  if (wrong && !DRY) throw new Error(wrong);
   if (DRY) {
+    if (late || wrong) console.log(`dry run: a real run would refuse — ${late || wrong}`);
     const { rankUniverse } = require('../picks/engine');
     const top = rankUniverse(universe.stocks).slice(0, 25);
     const snapDate = universe.period?.fiftyTwoSnapshotDate || universe.period?.to;

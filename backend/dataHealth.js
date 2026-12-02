@@ -58,14 +58,22 @@ function findGaps(tableDates, indexDates, since) {
  * The point of declaring them is that a warning which can never be cleared
  * gets ignored, and then the next real gap is ignored with it.
  */
+// 2026-11-30 below, in all three tables, has one cause: GitHub started the
+// Market Data Sync run for the 30 Nov slot (46572863518) at 09:32 IST on 1 Dec,
+// 13.5 h late and inside the next session. scraper/sessionClock.js has the
+// whole account and the guards that now refuse each of these writes.
 const ACKNOWLEDGED_GAPS = {
   stock_pick_snapshots: {
-    dates: ['2026-07-16', '2026-07-17', '2026-11-19'],
-    reason: '2026-07-16/17: daily recording fired lazily off a page view and set its done-flag before the write landed (it runs on a timer in dailyJobs.js now). 2026-11-19: the snapshot was written only by the laptop\'s timer, and the laptop slept with its lid shut through 2026-11-20 (pmset: Clamshell Sleep; every Supabase request in the maintenance wakes failed with "fetch failed"); when it woke, 11-20 had traded, so the job took 11-20 instead. The snapshot now also runs in the Market Data Sync workflow right after bhavcopy (backend/scripts/snapshotPicks.js). A snapshot reconstructed after the fact is not the same evidence, so none of these can be recovered.',
+    dates: ['2026-07-16', '2026-07-17', '2026-11-19', '2026-11-30'],
+    reason: '2026-07-16/17: daily recording fired lazily off a page view and set its done-flag before the write landed (it runs on a timer in dailyJobs.js now). 2026-11-19: the snapshot was written only by the laptop\'s timer, and the laptop slept with its lid shut through 2026-11-20 (pmset: Clamshell Sleep; every Supabase request in the maintenance wakes failed with "fetch failed"); when it woke, 11-20 had traded, so the job took 11-20 instead. The snapshot now also runs in the Market Data Sync workflow right after bhavcopy (backend/scripts/snapshotPicks.js). 2026-11-30: the workflow ran at 09:32 IST on 12-01, inside the next session, and with no 11-30 52-week file the snapshot dated itself by the newest one and wrote 11-30\'s ranking over the 11-27 snapshot instead (the gateway repeated it through the afternoon). Snapshots are now refused once the next session has begun and whenever their date is not the prices\' date (snapshotWriteProblem in dailyJobs.js). A snapshot reconstructed after the fact is not the same evidence, so none of these can be recovered.',
   },
   volume_gainers: {
-    dates: ['2026-11-02'],
-    reason: 'NSE switched the live-analysis payload from numbers to display strings ("84.53 L", "10.06 Cr", "51.83 K") between the 10-30 and 11-02 runs; Postgres rejected them at the upsert and the scraper wrote nothing. Fixed in scraper/nseNumber.js. The endpoint only ever serves the latest session, so 11-02 cannot be re-scraped.',
+    dates: ['2026-11-02', '2026-11-30'],
+    reason: '2026-11-02: NSE switched the live-analysis payload from numbers to display strings ("84.53 L", "10.06 Cr", "51.83 K") between the 10-30 and 11-02 runs; Postgres rejected them at the upsert and the scraper wrote nothing. Fixed in scraper/nseNumber.js. 2026-11-30: the workflow for that day ran at 09:32 IST on 12-01, when the page already held 12-01\'s first seventeen minutes; payloads for a session still in progress are now refused (scraper/sessionClock.js). The endpoint only ever serves the latest session, so neither day can be re-scraped. (top_gainers_losers lost 11-30 the same way; it is not a monitored feed.)',
+  },
+  nse_52_week_high_low: {
+    dates: ['2026-11-30'],
+    reason: 'The scraper chose files by the run\'s clock (today\'s, else yesterday\'s), and the 11-30 run started at 09:32 IST on 12-01, after 12-01\'s file was out, so it stored 12-01 and never asked for 11-30. The file is still in NSE\'s archive but is deliberately NOT backfilled: record52wHighs dates a new high at the first snapshot that revealed it, and the highs 11-30\'s file would reveal are already recorded at 12-01, on 12-01. Inserting 11-30 now would write fresh `recorded` high_52w rows dated 11-30 on 12-02 — after the outcome had begun — and attribute those highs twice. The scraper now fetches forward from the newest stored file, never behind it (scraper/fifty_two_week_high_low.js).',
   },
 };
 

@@ -21,6 +21,7 @@
 // safe because every write is an upsert on its primary key.
 
 const { createClient } = require('./auth/database');
+const { nextSessionStarted } = require('./scraper/sessionClock');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
@@ -80,6 +81,53 @@ async function picksSnapshotDue() {
     latestDate('stock_pick_snapshots', 'snap_date'),
   ]);
   return { due: snapshotIsDue(bhavLast, snapLast), bhavLast, snapLast };
+}
+
+const minusDaysIso = (iso, n) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+};
+
+/**
+ * The factor window for the snapshot of bhavcopy session `bhavLast`: thirty
+ * calendar days ending on it. The same for the gateway and the workflow.
+ *
+ * The gateway used `isoMinus(30)..isoMinus(1)` — yesterday by the UTC clock —
+ * which only equals the newest session on the morning after it. Run the same
+ * evening (prices for D already in, UTC date still D) it built D−1's window,
+ * and that is one of the two ways 27 Nov's snapshot was overwritten on 1 Dec.
+ */
+function picksWindow(bhavLast) {
+  return { from: minusDaysIso(bhavLast, 29), to: bhavLast };
+}
+
+/**
+ * Why the picks snapshot for `bhavLast` must not be written now, or null.
+ *
+ * Two rules, both from 2026-12-01, when the 30 Nov workflow slot ran at 09:32
+ * IST — inside the next session — and the gateway ticked through the afternoon:
+ *
+ *   · too late: once the session after `bhavLast` has begun, a snapshot of it
+ *     is no longer "written before the outcome existed" (the same reason the
+ *     19 Nov snapshot was declared lost rather than written on 20 Nov). Checked
+ *     before any work, with only bhavLast and the clock.
+ *   · wrong date: saveDailySnapshot dates the snapshot by the newest 52-week
+ *     file in the window, not by the prices. With 30 Nov's file never fetched,
+ *     the newest was 27 Nov, and 30 Nov's ranking was upserted over the 27 Nov
+ *     snapshot — three times, leaving 52 rows from three rankings under one
+ *     date. A snapshot whose date is not the prices' date is refused, so a
+ *     missing 52-week file costs a loud retry, never a recorded day.
+ */
+function snapshotWriteProblem({ bhavLast, snapDate, now = new Date() }) {
+  if (!bhavLast) return 'no bhavcopy rows at all';
+  if (nextSessionStarted(bhavLast, now)) {
+    return `the session after ${bhavLast} has begun, so a snapshot of ${bhavLast} written now would not be evidence recorded before the outcome`;
+  }
+  if (snapDate !== undefined && snapDate !== bhavLast) {
+    return `the newest 52-week file in the window is ${snapDate || 'missing'} but prices are at ${bhavLast}; writing would file ${bhavLast}'s ranking under ${snapDate || 'no date'}`;
+  }
+  return null;
 }
 
 /**
@@ -419,11 +467,22 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
 
   try {
     const state = await picksSnapshotDue();
-    if (force || state.due) {
+    const late = (force || state.due) && snapshotWriteProblem({ bhavLast: state.bhavLast });
+    if (late) {
+      // Not an error: no retry can make it early again. The day shows up as a
+      // stock_pick_snapshots gap in data health once the next snapshot lands,
+      // which is where it gets declared.
+      out.picks = { skipped: 'too late', reason: late, ...state };
+      console.warn(`[daily] picks snapshot for ${state.bhavLast} not written: ${late}`);
+    } else if (force || state.due) {
       // Required lazily: picks/engine pulls in the whole factor pipeline, and
       // this module is imported at server startup.
       const { buildFactorUniverse, saveDailySnapshot } = require('./picks/engine');
-      const universe = await buildFactorUniverse({ from: isoMinus(30), to: isoMinus(1) });
+      const universe = await buildFactorUniverse(picksWindow(state.bhavLast));
+      // Thrown, so the next tick retries: the 52-week file may yet arrive
+      // before the next session opens.
+      const wrong = snapshotWriteProblem({ bhavLast: state.bhavLast, snapDate: universe.period.fiftyTwoSnapshotDate || null });
+      if (wrong) throw new Error(wrong);
       const r = await saveDailySnapshot(universe);
       out.picks = { ...r, was: state };
       console.log(`[daily] picks snapshot ${r.snapDate}: ${r.saved} rows`);
@@ -687,4 +746,4 @@ function startDailyJobs(options = {}) {
   return () => { clearTimeout(first); clearInterval(timer); };
 }
 
-module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, fiiDiiSyncDue, runFiiDiiSync, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };
+module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, picksWindow, snapshotWriteProblem, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, fiiDiiSyncDue, runFiiDiiSync, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };

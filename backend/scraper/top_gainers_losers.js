@@ -1,21 +1,13 @@
-const puppeteer = require('puppeteer');
-const { createClient } = require('@supabase/supabase-js');
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 
 const { withRetry } = require('./withRetry');
 const { parseNseNumber, toShares, toLakhs } = require('./nseNumber');
+const { parseNseDate, livePageProblem } = require('./sessionClock');
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+// Importable without side effects, so the dating rules below can be tested:
+// Chrome, the .env and the Supabase client load only inside run().
 
 const INDEX_KEYS = ['NIFTY', 'BANKNIFTY', 'NIFTYNEXT50', 'SecGtr20', 'SecLwr20', 'FOSec', 'allSec'];
-
-function parseTradeDate(timestampStr) {
-    const months = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
-    const datePart = timestampStr.split(' ')[0];
-    const [day, month, year] = datePart.split('-');
-    return `${year}-${months[month] || month}-${day.padStart(2, '0')}`;
-}
 
 function extractRecords(json, category) {
     const records = [];
@@ -26,7 +18,7 @@ function extractRecords(json, category) {
         if (!segment || !Array.isArray(segment.data)) continue;
 
         if (!tradeDate && segment.timestamp) {
-            tradeDate = parseTradeDate(segment.timestamp);
+            tradeDate = parseNseDate(segment.timestamp);
         }
 
         for (const d of segment.data) {
@@ -74,6 +66,7 @@ async function captureOnce(attempt) {
     let browser;
     try {
         console.log(`[TopGL] Attempt ${attempt}: launching headless browser...`);
+        const puppeteer = require('puppeteer');
         browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
         const page = await browser.newPage();
         await page.setUserAgent(UA);
@@ -121,23 +114,57 @@ async function captureOnce(attempt) {
     }
 }
 
+/**
+ * The rows to store, dated by NSE's own timestamp, or the reason not to store
+ * any. Pure, so the 2026-12-01 run can be replayed in a test.
+ *
+ * The date was always NSE's — that part was right. What was missing is the
+ * question of whether the session that date names had finished: run 46572863518
+ * started at 09:32 IST on 1 Dec and stored 1 Dec's first seventeen minutes as
+ * 1 Dec's movers (median NIFTY-50 turnover 7,184 lakh against 42,000–90,000 on
+ * the days around it). See livePageProblem in sessionClock.js.
+ */
+function planWrite(gainersJson, losersJson, now = new Date()) {
+    const { records: gainerRecords, tradeDate: gDate } = gainersJson ? extractRecords(gainersJson, 'GAINER') : { records: [], tradeDate: null };
+    const { records: loserRecords, tradeDate: lDate } = losersJson ? extractRecords(losersJson, 'LOSER') : { records: [], tradeDate: null };
+    const tradeDate = gDate || lDate;
+    const counts = { gainers: gainerRecords.length, losers: loserRecords.length };
+    if (gainerRecords.length + loserRecords.length === 0) return { tradeDate, records: [], counts };
+
+    // Two payloads from one page load naming different sessions would mean one
+    // of them is stale; neither can be trusted to label the other.
+    if (gDate && lDate && gDate !== lDate) return { tradeDate, records: [], counts, problem: `gainers are dated ${gDate} but losers ${lDate}` };
+    const problem = livePageProblem(tradeDate, now);
+    if (problem) return { tradeDate, records: [], counts, problem };
+
+    // Assign trade_date to any records that didn't get one
+    const records = [...gainerRecords, ...loserRecords].map(r => ({ ...r, trade_date: r.trade_date || tradeDate }));
+    return { tradeDate, records, counts };
+}
+
 async function run() {
     try {
         const { gainersJson, losersJson } = await withRetry('[TopGL]', 3, captureOnce);
 
-        const { records: gainerRecords, tradeDate: gDate } = gainersJson ? extractRecords(gainersJson, 'GAINER') : { records: [], tradeDate: null };
-        const { records: loserRecords, tradeDate: lDate } = losersJson ? extractRecords(losersJson, 'LOSER') : { records: [], tradeDate: null };
-        const tradeDate = gDate || lDate;
+        const { tradeDate, records: allRecords, counts, problem } = planWrite(gainersJson, losersJson);
 
-        // Assign trade_date to any records that didn't get one
-        const allRecords = [...gainerRecords, ...loserRecords].map(r => ({ ...r, trade_date: r.trade_date || tradeDate }));
+        // Red, not green: when this fires the previous session's table is gone
+        // for good, and a green run over missing data is the one outcome worse
+        // than a red one (see the workflow file).
+        if (problem) {
+            console.error(`❌ [TopGL] Refusing to write ${counts.gainers + counts.losers} rows: ${problem}.`);
+            process.exit(1);
+        }
 
         if (allRecords.length === 0) {
             console.log('[TopGL] No records to sync.');
             return;
         }
 
-        console.log(`[TopGL] ${gainerRecords.length} gainers, ${loserRecords.length} losers across all indices. Upserting...`);
+        console.log(`[TopGL] ${counts.gainers} gainers, ${counts.losers} losers across all indices for ${tradeDate}. Upserting...`);
+
+        const { createClient } = require('@supabase/supabase-js');
+        const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
         // Upsert in batches of 500
         for (let i = 0; i < allRecords.length; i += 500) {
@@ -155,4 +182,9 @@ async function run() {
     }
 }
 
-run();
+if (require.main === module) {
+    require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+    run();
+}
+
+module.exports = { extractRecords, planWrite };

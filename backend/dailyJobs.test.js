@@ -40,6 +40,44 @@ describe('snapshotIsDue', () => {
   });
 });
 
+const { picksWindow, snapshotWriteProblem } = require('./dailyJobs');
+
+describe('picksWindow', () => {
+  // Built from the prices' date, not the clock. The gateway's old
+  // isoMinus(30)..isoMinus(1) gave D−1's window when run the evening of D.
+  test('ends on the newest bhavcopy session', () => {
+    assert.deepEqual(picksWindow('2026-11-30'), { from: '2026-11-01', to: '2026-11-30' });
+  });
+});
+
+describe('snapshotWriteProblem', () => {
+  const EVENING = new Date('2026-11-30T13:30:00Z');      // 19:00 IST on 30 Nov
+  const LATE_RUN = new Date('2026-12-01T04:03:00Z');     // 09:33 IST on 1 Dec
+
+  test('the scheduled evening run with matching dates may write', () => {
+    assert.equal(snapshotWriteProblem({ bhavLast: '2026-11-30', now: EVENING }), null);
+    assert.equal(snapshotWriteProblem({ bhavLast: '2026-11-30', snapDate: '2026-11-30', now: EVENING }), null);
+    assert.equal(snapshotWriteProblem({ bhavLast: '2026-11-30', snapDate: '2026-11-30', now: new Date('2026-11-30T23:00:00Z') }), null, '04:30 IST next morning');
+  });
+
+  // The 30 Nov slot ran at 09:33 IST on 1 Dec. Its snapshot would have been
+  // written inside the session whose returns it is scored on.
+  test('refuses once the next session has begun', () => {
+    assert.match(snapshotWriteProblem({ bhavLast: '2026-11-30', now: LATE_RUN }), /session after 2026-11-30 has begun/);
+  });
+
+  // What actually happened: with no 30 Nov 52-week file the snapshot dated
+  // itself 27 Nov and was upserted over the snapshot already recorded for it.
+  test('refuses a snapshot dated by an older 52-week file', () => {
+    assert.match(snapshotWriteProblem({ bhavLast: '2026-11-30', snapDate: '2026-11-27', now: EVENING }), /file 2026-11-30's ranking under 2026-11-27/);
+    assert.match(snapshotWriteProblem({ bhavLast: '2026-11-30', snapDate: null, now: EVENING }), /missing/);
+  });
+
+  test('refuses with no prices at all', () => {
+    assert.equal(snapshotWriteProblem({ bhavLast: null, now: EVENING }), 'no bhavcopy rows at all');
+  });
+});
+
 const { usSnapshotDue } = require('./dailyJobs');
 
 describe('usSnapshotDue', () => {
