@@ -1,5 +1,5 @@
 const path = require('path');
-const { istNow, weekdaysBetween } = require('./sessionClock');
+const { datesToFetch, syncDates: walkDates, MAX_FILES_PER_RUN } = require('./archiveCatchUp');
 
 // ─── NSE's 52-week high/low file, one per session ────────────────────────────
 //
@@ -21,16 +21,12 @@ const { istNow, weekdaysBetween } = require('./sessionClock');
 // added behind a newer one would make record52wHighs write `recorded` high_52w
 // rows for a date days after the outcome began, and re-attribute highs already
 // recorded at the later date — two rows for one fact. A file that was skipped
-// is declared in ACKNOWLEDGED_GAPS instead (dataHealth.js).
+// is declared in ACKNOWLEDGED_GAPS instead (dataHealth.js). Which dates, how
+// many per run, how far apart and when to stop is the forward walk in
+// archiveCatchUp.js, shared with bhavcopy.js.
 //
 // Importable without side effects: axios, the .env and Supabase load in run().
 
-// Bounds one run's requests. archives.nseindia.com throttles (403/429) past a
-// couple of requests every few seconds, and a table more than a week behind is
-// an outage to look at, not something to hammer the archive over; later runs
-// carry on from wherever this one stopped.
-const MAX_FILES_PER_RUN = 7;
-const GAP_BETWEEN_REQUESTS_MS = 2500;
 const PROBE_SYMBOL = 'RELIANCE';   // in every file; same probe dataHealth uses
 
 const headers = {
@@ -45,18 +41,6 @@ const headers = {
     'Sec-Fetch-User': '?1',
     'Upgrade-Insecure-Requests': '1'
 };
-
-/**
- * The files this run should ask for: weekdays after the newest stored file, up
- * to today in IST. Holidays are in the list (nothing here knows them) and
- * answer 404, which is normal. With nothing stored, start a week back.
- */
-function datesToFetch(newestStored, now = new Date(), max = MAX_FILES_PER_RUN) {
-    const today = istNow(now).date;
-    const weekAgo = new Date(`${today}T00:00:00Z`);
-    weekAgo.setUTCDate(weekAgo.getUTCDate() - 7);
-    return weekdaysBetween(newestStored || weekAgo.toISOString().slice(0, 10), today, max);
-}
 
 const ddmmyyyy = (iso) => `${iso.slice(8, 10)}${iso.slice(5, 7)}${iso.slice(0, 4)}`;
 
@@ -159,47 +143,9 @@ function parseFiftyTwoWeekCsv(text, dbDate) {
     return [...dedup.values()];
 }
 
-/**
- * Walk the dates in order and decide, per answer, whether to go on.
- *
- * `fetchCsv(date)` resolves to the file's text, or rejects with an axios-style
- * error. `store(date, text)` writes it. Pure apart from those two, so the walk
- * is tested without NSE or Supabase.
- *
- *   · 404 — a holiday, or the file is not out yet. Skip it and go on: a later
- *     file existing means this one never will (NSE publishes in order), and if
- *     none exists yet the next run asks again.
- *   · 403 / 429 — the archive is throttling. Stop: every further request makes
- *     it worse, and skipping ahead would leave a hole behind the new newest row.
- *   · anything else — stop for the same reason.
- */
-async function syncDates(dates, { fetchCsv, store, sleep = (ms) => new Promise(r => setTimeout(r, ms)), log = console.log }) {
-    const result = { stored: [], missing: [], stoppedAt: null, error: null };
-    for (let i = 0; i < dates.length; i++) {
-        const date = dates[i];
-        if (i > 0) await sleep(GAP_BETWEEN_REQUESTS_MS);
-        let text;
-        try {
-            text = await fetchCsv(date);
-        } catch (e) {
-            const status = e.response && e.response.status;
-            if (status === 404) { log(`[52W Scraper] ${date}: no file (404) — holiday, or not published yet.`); result.missing.push(date); continue; }
-            result.stoppedAt = date;
-            result.error = status ? `HTTP ${status}${status === 403 || status === 429 ? ' (archive throttling)' : ''}` : e.message;
-            return result;
-        }
-        try {
-            const n = await store(date, text);
-            log(`[52W Scraper] ${date}: stored ${n} rows.`);
-            result.stored.push(date);
-        } catch (e) {
-            result.stoppedAt = date;
-            result.error = e.message;
-            return result;
-        }
-    }
-    return result;
-}
+// The walk, with this scraper's log label. Exported under the old name so
+// callers and tests keep working.
+const syncDates = (dates, opts) => walkDates(dates, { label: '52W Scraper', ...opts });
 
 async function run() {
     const axios = require('axios');

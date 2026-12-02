@@ -4,7 +4,7 @@
 // forward-return backtesting all build on this table.
 //
 // Usage:
-//   node bhavcopy.js        — sync today (falls back to yesterday if not published)
+//   node bhavcopy.js        — catch up: every weekday after the newest stored session, up to today (IST)
 //   node bhavcopy.js 90     — backfill the last 90 calendar days (404s = holidays, skipped)
 //   node bhavcopy.js 2026-07-03,2026-07-06   — re-sync specific sessions
 //
@@ -12,12 +12,36 @@
 // 07-06 and 07-07 — sessions NSE traded and this table never got. backend/
 // dataHealth.js now detects that and names the dates; this is how you repair
 // them without re-fetching every day since.
-const axios = require('axios');
+//
+// The no-argument form is what the Market Data Sync workflow runs. It used to
+// pick the file by the run's IST clock: today's, else yesterday's. GitHub
+// starts that workflow 6–22 h late (the 1 Dec 2026 slot began at 17:25 IST on
+// 2 Dec), and a run that starts after the next session's file is out takes
+// that file and never asks for the session its slot was for. Now the table
+// decides: the forward walk in archiveCatchUp.js, the same one the 52-week
+// scraper uses, from the newest stored session (probed on RELIANCE, as
+// dataHealth does) up to today, oldest first, at most 7 files, ~2.5 s apart.
+//
+// Unlike the 52-week file, a bhavcopy is published after its session closes,
+// labelled with that session's date and never revised, and the price
+// detectors that read it write `reconstructed` rows (signals/record.js) — so a
+// hole behind the newest row can safely be filled later with the
+// explicit-date form. The default walk is still forward only: what a
+// scheduled run should fetch is what came after the last thing it stored, and
+// dataHealth names any hole behind that.
+//
+// Importable without side effects: axios, the .env and Supabase load in run().
 const path = require('path');
-const { createClient } = require('@supabase/supabase-js');
-require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+const { istNow } = require('./sessionClock');
+const { datesToFetch, syncDates } = require('./archiveCatchUp');
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+const LABEL = 'Bhavcopy';
+const PROBE_SYMBOL = 'RELIANCE';   // in every session's file; same probe dataHealth uses
+const UPSERT_BATCH = 500;
+// The explicit-date and backfill modes keep their old pacing. They are run by
+// hand, watched, and re-run on a 403.
+const REPAIR_GAP_MS = 400;
+const BACKFILL_MAX_ERRORS = 5;
 
 const headers = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
@@ -35,15 +59,43 @@ const headers = {
 // Only cash-equity series worth screening (skips derivatives-linked, SME, debt).
 const KEEP_SERIES = new Set(['EQ', 'BE']);
 
-function getISTDateString(offsetDays = 0) {
-    const d = new Date();
-    d.setHours(d.getHours() + 5);
-    d.setMinutes(d.getMinutes() + 30);
-    d.setDate(d.getDate() - offsetDays);
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
-    return { dateStr: `${day}${month}${year}`, dbDate: `${year}-${month}-${day}` };
+const ddmmyyyy = (iso) => `${iso.slice(8, 10)}${iso.slice(5, 7)}${iso.slice(0, 4)}`;
+const archiveUrl = (iso) => `https://archives.nseindia.com/products/content/sec_bhavdata_full_${ddmmyyyy(iso)}.csv`;
+const isISODate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+/**
+ * The command line as a mode. A date list means exactly those sessions,
+ * regardless of the machine's timezone; a malformed one is refused whole
+ * rather than half-run.
+ */
+function parseArgs(arg) {
+    const a = String(arg || '').trim();
+    if (a.includes('-')) {
+        const dates = a.split(',').map(s => s.trim());
+        if (dates.some(d => !isISODate(d))) return { error: `Bad date list "${a}" — expected YYYY-MM-DD[,YYYY-MM-DD...]` };
+        return { mode: 'dates', dates };
+    }
+    const days = parseInt(a, 10) || 0;
+    return days > 0 ? { mode: 'backfill', days } : { mode: 'catchup' };
+}
+
+/**
+ * The last `days` calendar days and today, in IST, oldest first. Weekends are
+ * in the list, as they always were; NSE answers them with 404 or the previous
+ * session's file, and either is handled.
+ *
+ * The old helper added 5:30 to the machine's LOCAL clock — right on a UTC
+ * runner, a day ahead on the IST laptop after 18:30.
+ */
+function backfillDates(days, now = new Date()) {
+    const today = istNow(now).date;
+    const out = [];
+    for (let off = days; off >= 0; off--) {
+        const d = new Date(`${today}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() - off);
+        out.push(d.toISOString().slice(0, 10));
+    }
+    return out;
 }
 
 // Values arrive with stray spaces; '-' means not applicable (e.g. delivery for BE).
@@ -64,40 +116,16 @@ const parseFileDate = (s) => {
     return `${m[3]}-${MONTHS[m[2].toUpperCase()]}-${m[1].padStart(2, '0')}`;
 };
 
-// '2026-07-03' → { dateStr: '03072026', dbDate: '2026-07-03' }. No clock
-// involved, so an explicit date means that exact session regardless of the
-// machine's timezone.
-function fromISODate(iso) {
-    const m = String(iso).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!m) return null;
-    return { dateStr: `${m[3]}${m[2]}${m[1]}`, dbDate: `${m[1]}-${m[2]}-${m[3]}` };
-}
-
-// `target` is either an offset in days from today (number) or a { dateStr, dbDate }.
-async function fetchAndSync(session, cookies, target) {
-    const { dateStr, dbDate } = typeof target === 'number' ? getISTDateString(target) : target;
-    const url = `https://archives.nseindia.com/products/content/sec_bhavdata_full_${dateStr}.csv`;
-
-    let res;
-    try {
-        res = await session.get(url, {
-            headers: { ...headers, 'Cookie': cookies },
-            responseType: 'text',
-            timeout: 20000
-        });
-    } catch (e) {
-        if (e.response && e.response.status === 404) {
-            console.log(`[Bhavcopy] ${dbDate}: not available (404) — holiday/weekend or not published yet.`);
-            return 'missing';
-        }
-        console.error(`[Bhavcopy] ${dbDate}: fetch failed —`, e.response ? `HTTP ${e.response.status}` : e.message);
-        return 'error';
-    }
-
-    const lines = res.data.split(/\r?\n/).map(l => l.trim()).filter(l => l);
+/**
+ * The file as EQ/BE rows dated by the file's DATE1 (falling back to the
+ * requested date only if the column is absent). Throws on anything it cannot
+ * read — an Access Denied page served with 200, a changed header, a file with
+ * no equity rows — naming what it saw, rather than writing nothing quietly.
+ */
+function parseBhavcopyCsv(text, requestedDate) {
+    const lines = String(text).split(/\r?\n/).map(l => l.trim()).filter(l => l);
     if (lines.length < 2 || !/SYMBOL/i.test(lines[0])) {
-        console.error(`[Bhavcopy] ${dbDate}: unexpected CSV. First line: ${lines[0]?.slice(0, 120)}`);
-        return 'error';
+        throw new Error(`unexpected CSV. First line: ${(lines[0] || '').slice(0, 120)}`);
     }
 
     const cols = lines[0].split(',').map(c => c.trim().toUpperCase());
@@ -110,8 +138,7 @@ async function fetchAndSync(session, cookies, target) {
         trades: idx('NO_OF_TRADES'), deliv_qty: idx('DELIV_QTY'), deliv_per: idx('DELIV_PER'),
     };
     if (iSym < 0 || iSer < 0 || need.close < 0) {
-        console.error(`[Bhavcopy] ${dbDate}: missing columns. Header: ${cols.join('|')}`);
-        return 'error';
+        throw new Error(`missing columns. Header: ${cols.join('|')}`);
     }
 
     const records = [];
@@ -122,88 +149,148 @@ async function fetchAndSync(session, cookies, target) {
         if (!KEEP_SERIES.has(series)) continue;
         const symbol = (c[iSym] || '').trim();
         if (!symbol) continue;
-        const rowDate = (iDate >= 0 ? parseFileDate(c[iDate]) : null) || dbDate;
+        const rowDate = (iDate >= 0 ? parseFileDate(c[iDate]) : null) || requestedDate;
         if (!fileDate) fileDate = rowDate;
         const row = { trade_date: rowDate, symbol, series };
         for (const [k, j] of Object.entries(need)) row[k] = j >= 0 ? num(c[j]) : null;
         records.push(row);
     }
-    if (!records.length) {
-        console.error(`[Bhavcopy] ${dbDate}: 0 EQ/BE rows parsed.`);
-        return 'error';
-    }
-    if (fileDate !== dbDate) {
-        console.log(`[Bhavcopy] ${dbDate}: URL serves the ${fileDate} session (weekend/holiday alias) — syncing under ${fileDate}.`);
-    }
+    if (!records.length) throw new Error('0 EQ/BE rows parsed.');
+    return { fileDate, records };
+}
 
-    const BATCH = 500;
-    for (let i = 0; i < records.length; i += BATCH) {
-        const { error } = await supabase
-            .from('nse_bhavcopy')
-            .upsert(records.slice(i, i + BATCH), { onConflict: 'trade_date,symbol,series' });
-        if (error) {
-            console.error(`[Bhavcopy] Supabase upsert error: ${error.message}`);
-            if (/does not exist|schema cache/i.test(error.message)) {
-                console.error('   → Table missing. Run `node ../migrate_bhavcopy.js` and paste the SQL into the Supabase SQL editor.');
+/** Parse one file and hand it to `upsert` in batches. Resolves to the row count. */
+async function storeFile(date, text, { upsert, log = console.log }) {
+    const { fileDate, records } = parseBhavcopyCsv(text, date);
+    if (fileDate !== date) {
+        log(`[${LABEL}] ${date}: URL serves the ${fileDate} session (weekend/holiday alias) — storing under ${fileDate}.`);
+    }
+    for (let i = 0; i < records.length; i += UPSERT_BATCH) await upsert(records.slice(i, i + UPSERT_BATCH));
+    return records.length;
+}
+
+/**
+ * The default run: every weekday after `newest` up to today in IST, through
+ * the shared walk — 404 skipped (holiday, or the day's file not out yet),
+ * 403/429/anything else stops it. `fetchCsv(date)` and `upsert(rows)` are
+ * injected so the whole path is tested without NSE or Supabase.
+ */
+async function catchUp({ newest, now = new Date(), fetchCsv, upsert, sleep, log = console.log, max }) {
+    const dates = datesToFetch(newest, now, max);
+    log(`[${LABEL}] Newest stored session ${newest || 'none'}; asking for ${dates.length ? dates.join(', ') : 'nothing (up to date)'}.`);
+    const r = await syncDates(dates, { fetchCsv, store: (d, text) => storeFile(d, text, { upsert, log }), sleep, log, label: LABEL });
+    return { newest, dates, ...r };
+}
+
+/**
+ * The explicit-date and backfill modes: try every date, count what happened.
+ * Unlike the walk, a failure does not stop the rest — these are repairs run by
+ * hand, where the operator wants the full tally — except that a backfill gives
+ * up after `maxErrors`.
+ */
+async function syncEach(dates, { fetchCsv, upsert, sleep = (ms) => new Promise(r => setTimeout(r, ms)), log = console.log, maxErrors = Infinity }) {
+    let ok = 0, missing = 0, errors = 0;
+    for (let i = 0; i < dates.length; i++) {
+        const date = dates[i];
+        if (i > 0) await sleep(REPAIR_GAP_MS);
+        try {
+            const n = await storeFile(date, await fetchCsv(date), { upsert, log });
+            log(`[${LABEL}] ${date}: synced ${n} EQ/BE rows.`);
+            ok++;
+        } catch (e) {
+            const status = e.response && e.response.status;
+            if (status === 404) {
+                log(`[${LABEL}] ${date}: not available (404) — holiday/weekend or not published yet.`);
+                missing++;
+                continue;
             }
-            return 'error';
+            log(`[${LABEL}] ${date}: failed — ${status ? `HTTP ${status}` : e.message}`);
+            errors++;
+            if (errors >= maxErrors) { log(`[${LABEL}] Too many errors — aborting.`); break; }
         }
     }
-    console.log(`[Bhavcopy] ${fileDate}: synced ${records.length} EQ/BE rows.`);
-    return 'ok';
+    return { ok, missing, errors };
 }
 
-async function run() {
-    const arg = (process.argv[2] || '').trim();
-    const explicitDates = arg.includes('-') ? arg.split(',').map(s => fromISODate(s)) : null;
-    if (explicitDates && explicitDates.some(d => !d)) {
-        console.error(`[Bhavcopy] Bad date list "${arg}" — expected YYYY-MM-DD[,YYYY-MM-DD...]`);
-        process.exit(1);
-    }
-    const backfillDays = explicitDates ? 0 : (parseInt(arg, 10) || 0);
-
+/**
+ * fetchCsv for the real archive. The homepage handshake happens on the first
+ * request, so a run with nothing to fetch never touches NSE.
+ */
+function nseFetcher(axios, log = console.log) {
     const session = axios.create({ headers, withCredentials: true });
-    console.log('[Bhavcopy] Connecting to NSE...');
-    let cookies = '';
-    try {
-        const hs = await session.get('https://www.nseindia.com', { timeout: 10000 });
-        cookies = hs.headers['set-cookie'] ? hs.headers['set-cookie'].join('; ') : '';
-    } catch (e) {
-        console.log('[Bhavcopy] Handshake failed, proceeding anyway...');
-    }
-    await new Promise(r => setTimeout(r, 1000));
-
-    if (explicitDates) {
-        let ok = 0, missing = 0, errors = 0;
-        for (const d of explicitDates) {
-            const r = await fetchAndSync(session, cookies, d);
-            if (r === 'ok') ok++; else if (r === 'missing') missing++; else errors++;
-            await new Promise(r2 => setTimeout(r2, 400));
+    let cookies = null;
+    return async (date) => {
+        if (cookies === null) {
+            log(`[${LABEL}] Connecting to NSE...`);
+            try {
+                const hs = await session.get('https://www.nseindia.com', { timeout: 10000 });
+                cookies = hs.headers['set-cookie'] ? hs.headers['set-cookie'].join('; ') : '';
+            } catch (e) {
+                cookies = '';
+                log(`[${LABEL}] Handshake failed, proceeding anyway...`);
+            }
+            await new Promise(r => setTimeout(r, 1000));
         }
-        console.log(`[Bhavcopy] Repair done: ${ok} synced, ${missing} not available, ${errors} errors.`);
-        if (errors || missing) process.exit(1);
-        return;
-    }
-
-    if (backfillDays > 0) {
-        let ok = 0, missing = 0, errors = 0;
-        for (let off = backfillDays; off >= 0; off--) {   // oldest → newest
-            const r = await fetchAndSync(session, cookies, off);
-            if (r === 'ok') ok++; else if (r === 'missing') missing++; else errors++;
-            if (errors >= 5) { console.error('[Bhavcopy] Too many errors — aborting backfill.'); break; }
-            await new Promise(r2 => setTimeout(r2, 400));
-        }
-        console.log(`[Bhavcopy] Backfill done: ${ok} days synced, ${missing} missing (holidays), ${errors} errors.`);
-        if (errors) process.exit(1);
-        return;
-    }
-
-    const r = await fetchAndSync(session, cookies, 0);
-    if (r !== 'ok') {
-        console.log('[Bhavcopy] Falling back to previous day...');
-        const r2 = await fetchAndSync(session, cookies, 1);
-        if (r2 !== 'ok') process.exit(1);
-    }
+        const res = await session.get(archiveUrl(date), { headers: { ...headers, 'Cookie': cookies }, responseType: 'text', timeout: 20000 });
+        return res.data;
+    };
 }
 
-run();
+async function readNewestSession(supabase) {
+    const { data, error } = await supabase
+        .from('nse_bhavcopy').select('trade_date')
+        .eq('symbol', PROBE_SYMBOL).order('trade_date', { ascending: false }).limit(1);
+    if (error) throw new Error(`reading the newest stored session: ${error.message}`);
+    return data && data[0] ? String(data[0].trade_date).slice(0, 10) : null;
+}
+
+const upsertInto = (supabase) => async (rows) => {
+    const { error } = await supabase.from('nse_bhavcopy').upsert(rows, { onConflict: 'trade_date,symbol,series' });
+    if (!error) return;
+    const hint = /does not exist|schema cache/i.test(error.message)
+        ? ' — table missing: run `node ../migrate_bhavcopy.js` and paste the SQL into the Supabase SQL editor'
+        : '';
+    throw new Error(`nse_bhavcopy upsert: ${error.message}${hint}`);
+};
+
+async function run(arg = process.argv[2]) {
+    const args = parseArgs(arg);
+    if (args.error) throw new Error(args.error);
+
+    const axios = require('axios');
+    const { createClient } = require('@supabase/supabase-js');
+    const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+    const fetchCsv = nseFetcher(axios);
+    const upsert = upsertInto(supabase);
+
+    if (args.mode === 'catchup') {
+        const r = await catchUp({ newest: await readNewestSession(supabase), fetchCsv, upsert });
+        if (r.error) {
+            // Red: the table did not advance as far as it could have, and the
+            // next run resumes from the newest session that did land.
+            throw new Error(`stopped at ${r.stoppedAt}: ${r.error}. Stored ${r.stored.length ? r.stored.join(', ') : 'nothing'}; the next run resumes from there.`);
+        }
+        console.log(`[${LABEL}] Done. Stored ${r.stored.length ? r.stored.join(', ') : 'nothing new'}.`);
+        return;
+    }
+
+    if (args.mode === 'dates') {
+        const r = await syncEach(args.dates, { fetchCsv, upsert });
+        console.log(`[${LABEL}] Repair done: ${r.ok} synced, ${r.missing} not available, ${r.errors} errors.`);
+        if (r.errors || r.missing) throw new Error(`repair incomplete: ${r.missing} not available, ${r.errors} errors.`);
+        return;
+    }
+
+    const r = await syncEach(backfillDates(args.days), { fetchCsv, upsert, maxErrors: BACKFILL_MAX_ERRORS });
+    console.log(`[${LABEL}] Backfill done: ${r.ok} days synced, ${r.missing} missing (holidays), ${r.errors} errors.`);
+    if (r.errors) throw new Error(`backfill had ${r.errors} errors.`);
+}
+
+if (require.main === module) {
+    require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+    run().catch((e) => { console.error(`❌ [${LABEL}] ${e.message}`); process.exit(1); });
+}
+
+module.exports = {
+    parseArgs, backfillDates, parseBhavcopyCsv, archiveUrl, catchUp, syncEach, run,
+};
