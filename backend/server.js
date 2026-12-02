@@ -19,6 +19,7 @@ const { buildTranslator, adaptResult, sampleOf } = require('./kiteTools');
 const { loadMarketCapClassifications } = require('./marketCapClassification');
 const { buildAlertsFreshness } = require('./alertsFreshness');
 const { prepareAlertCandles } = require('./alertCandles');
+const { walkDailyHistory, createFirstCandleStore } = require('./firstCandle');
 const { holdingMetrics, buildHoldingSummary } = require('./holdingMetrics');
 const { createAlertAuditService } = require('./alertAudit');
 const { fileRuleVersion, ruleFingerprint } = require('./signals/audit');
@@ -1038,6 +1039,55 @@ async function getScreenerHistory(token) {
   return screenerHistPromises[token];
 }
 
+// Whole daily history back to the first candle (firstCandle.js walks Kite's
+// 2000-day windows backwards until one comes back empty). Serves the
+// instrument page's MAX and 10Y+ charts, and is where the first trading day
+// comes from when it isn't on disk yet. Same 1h TTL and coalescing as the 4Y
+// cache: an old stock is ~7 Kite calls, so never launch two walks at once.
+const allDailyCache = {};     // token -> { data, timestamp }
+const allDailyPromises = {};  // token -> Promise<data[]>
+const firstCandleStore = createFirstCandleStore(path.join(__dirname, 'data', 'first-candle'));
+
+async function fetchDayWindowWithRetry(token, from, to) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const data = await fetchHistorical(parseInt(token, 10), from, to, 'day');
+      if (Array.isArray(data)) return data;
+    } catch (err) {
+      console.log(`  ⚠️  Full-history window attempt ${attempt} threw for token ${token}: ${err.message}`);
+    }
+    if (attempt < 3) await new Promise(r => setTimeout(r, 600 * attempt));
+  }
+  return null; // walkDailyHistory treats null as a failure, never as "no older data"
+}
+
+async function getOrFetchAllDaily(token) {
+  const cached = allDailyCache[token];
+  if (cached && (Date.now() - cached.timestamp < HISTORICAL_FULL_TTL)) return cached.data;
+  if (allDailyPromises[token]) return allDailyPromises[token];
+  allDailyPromises[token] = walkDailyHistory((from, to) => fetchDayWindowWithRetry(token, from, to))
+    .then(data => {
+      if (data.length > 0) {
+        allDailyCache[token] = { data, timestamp: Date.now() };
+        try { firstCandleStore.write(token, String(data[0].date).slice(0, 10)); } catch (err) {
+          console.log(`  ⚠️  Could not record first candle for ${token}: ${err.message}`);
+        }
+      }
+      return data;
+    })
+    .finally(() => { delete allDailyPromises[token]; });
+  return allDailyPromises[token];
+}
+
+// First trading day (YYYY-MM-DD) for the timeframe buttons. On disk after the
+// first lookup — it never changes — so later page views cost no Kite call.
+async function getFirstCandleDate(token) {
+  const known = firstCandleStore.read(token);
+  if (known) return known;
+  const data = await getOrFetchAllDaily(token);
+  return data.length ? String(data[0].date).slice(0, 10) : null;
+}
+
 async function fetchWithCache(toolName, cacheKey, args = {}) {
   const now = Date.now();
   if (apiCache[cacheKey].data && (now - apiCache[cacheKey].timestamp < CACHE_TTL)) {
@@ -1460,6 +1510,21 @@ app.get('/api/positions', async (req, res) => {
   }
 });
 
+// First day this instrument has a daily candle on Kite: its listing day, or
+// ~2000-01-03 for older stocks. The instrument page offers only the
+// timeframes a stock has fully traded through, plus MAX.
+app.get('/api/first-candle/:token', async (req, res) => {
+  if (!mcpClient) return res.status(500).json({ error: "MCP not connected" });
+  const { token } = req.params;
+  if (!/^\d+$/.test(token) || token === '0') return res.status(400).json({ error: 'Invalid instrument token' });
+  try {
+    const firstDate = await getFirstCandleDate(token);
+    res.json({ token, firstDate });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 app.get('/api/historical/:token', async (req, res) => {
   if (!mcpClient) return res.status(500).json({ error: "MCP not connected" });
   try {
@@ -1498,6 +1563,34 @@ app.get('/api/historical/:token', async (req, res) => {
         });
       }
       return res.json(result);
+    }
+
+    // MAX and anything past 5Y: the whole walked history (getOrFetchAllDaily),
+    // cut to the window. The instrument page only offers these when the stock
+    // has traded that long, so an NY chart is never a since-listing chart
+    // under a longer label. SMAs are aligned on the full series, as below.
+    const longYears = /^(\d+)Y$/.exec(tf);
+    if (tf === 'MAX' || (longYears && Number(longYears[1]) > 5)) {
+      const data = await getOrFetchAllDaily(token);
+      if (!Array.isArray(data) || data.length === 0) {
+        return res.json({ content: [{ type: "text", text: "[]" }] });
+      }
+      const closes = data.map(c => c.close);
+      const sma20Func = SMA.calculate({ period: 20, values: closes });
+      const sma5Func = SMA.calculate({ period: 5, values: closes });
+      const aligned = data.map((c, i) => ({
+        ...c,
+        sma20: i >= 19 ? sma20Func[i - 19] : null,
+        sma5: i >= 4 ? sma5Func[i - 4] : null
+      }));
+      let out = aligned;
+      if (tf !== 'MAX') {
+        const cutoff = new Date();
+        cutoff.setFullYear(cutoff.getFullYear() - Number(longYears[1]));
+        out = aligned.filter(c => new Date(c.date) >= cutoff);
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      return res.json({ content: [{ type: "text", text: JSON.stringify(out) }] });
     }
 
     // For 4Y, neither the 3-year historyCache nor a single MCP call (Kite caps

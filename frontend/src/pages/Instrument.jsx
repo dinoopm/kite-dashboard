@@ -20,6 +20,7 @@ import EventBadge from '../components/EventBadge'
 import { BandStrip, MacdHistogram, MacdZeroStrip, IndicatorGroupCard } from '../components/IndicatorGraphics'
 import { explainMacd, explainBollinger } from '../lib/indicatorExplain'
 import { fmtDate } from '../lib/formatDate'
+import { timeframesSince, yearsSince } from '../lib/timeframes'
 import NewsPanel from '../components/NewsPanel'
 import IndexComparisonControls from '../components/IndexComparisonControls'
 import useIndexComparison from '../hooks/useIndexComparison'
@@ -577,7 +578,17 @@ function Instrument() {
   const [tradePlanStock, setTradePlanStock] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [timeframe, setTimeframe] = useState('1M')
+  // First trading day (Kite's first daily candle), keyed by token so an answer
+  // for the previous stock is simply ignored, with no reset effect. It decides
+  // which timeframe buttons exist: a stock listed two years ago gets no 3Y-5Y.
+  const [firstCandle, setFirstCandle] = useState({ token: null, date: null })
+  const firstDate = firstCandle.token === token ? firstCandle.date : null
+  const tfOptions = useMemo(() => timeframesSince(firstDate), [firstDate])
+  const [timeframeChoice, setTimeframe] = useState('1M')
+  // A choice carried over from another stock that this one can't honour (5Y on
+  // a two-year-old listing) becomes MAX, the honest version of "as far back as
+  // it goes". Until the first date is known, the choice stands.
+  const timeframe = !firstDate || tfOptions.includes(timeframeChoice) ? timeframeChoice : 'MAX'
   const indexComparison = useIndexComparison(data, timeframe, token)
   const comparison = indexComparison.comparison
   const comparing = comparison.base != null
@@ -1056,6 +1067,22 @@ function Instrument() {
   // previous stock's deep history — the fetch below re-runs when it's needed.
   useEffect(() => { setSignalBars([]) }, [token])
 
+  // First trading day for the timeframe row. The backend keeps it on disk after
+  // the first lookup, so this is one cheap call per page view.
+  useEffect(() => {
+    if (!token || token === '0') return;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetchWithAbort(`/api/first-candle/${token}`, { signal: controller.signal });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (typeof json?.firstDate === 'string') setFirstCandle({ token, date: json.firstDate });
+      } catch { /* unknown first date keeps the default timeframe row */ }
+    })();
+    return () => controller.abort();
+  }, [token])
+
   // Deep daily history (5Y) shared by the 10/50 signals (so the slow SMA is
   // warm even on a 3M view — the chart's own `data` is just the timeframe
   // slice) and the Volatility tab. Dates are formatted identically to `data`
@@ -1085,7 +1112,6 @@ function Instrument() {
     return () => controller.abort();
   }, [token, showSignals, activeTab, signalBars.length])
 
-  const tfOptions = ['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', '2Y', '3Y', '4Y', '5Y'];
 
   // Support/resistance levels for the chart overlay (intraday 1D excluded —
   // pivots there are noise). Recomputed whenever the visible candles change.
@@ -1594,6 +1620,7 @@ function Instrument() {
               <button
                 key={tf}
                 onClick={() => setTimeframe(tf)}
+                title={tf === 'MAX' && firstDate ? `Since the first trading day on Kite, ${fmtDate(firstDate)} (${yearsSince(firstDate)} years)` : undefined}
                 style={{
                   background: timeframe === tf ? 'var(--accent)' : 'var(--bg-panel)',
                   color: timeframe === tf ? '#fff' : 'var(--text-primary)',
