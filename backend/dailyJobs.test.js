@@ -172,3 +172,37 @@ describe('logOutcomes', () => {
     }
   });
 });
+
+describe('fiiDiiSyncDue', () => {
+  const { fiiDiiSyncDue } = require('./dailyJobs');
+  // 2026-12-01 is a Tuesday; NSE's FII/DII endpoint serves one session at a
+  // time, so the question is only ever "does the table have the newest one?"
+  test('is due through the next session while the previous one is missing', () => {
+    // 12-01 never landed. All of 12-02 until NSE publishes that evening, the
+    // endpoint still serves 12-01 — the day this job exists to save.
+    for (const t of ['2026-12-02T02:00:00Z', '2026-12-02T09:30:00Z', '2026-12-02T12:00:00Z']) {
+      const d = fiiDiiSyncDue(new Date(t), '2026-11-30');
+      assert.deepEqual([d.due, d.newest], [true, '2026-12-01'], t);
+    }
+  });
+  test('is not due once the table has the newest session NSE could have posted', () => {
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-02T09:30:00Z'), '2026-12-01').due, false);
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-05T09:30:00Z'), '2026-12-04').due, false, 'Saturday: Friday is the newest');
+  });
+  test('the evening of a session makes that session due', () => {
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-02T12:29:00Z'), '2026-12-01').due, false, '17:59 IST');
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-02T12:30:00Z'), '2026-12-01').due, true, '18:00 IST');
+  });
+  // A holiday or a late publication: NSE keeps serving the session the table
+  // already has. Ask again hourly, not on every 30-minute tick.
+  test('after NSE answered with nothing new, waits an hour before asking again', () => {
+    const last = { at: Date.parse('2026-12-02T13:00:00Z'), newest: '2026-12-02', served: '2026-12-01' };
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-02T13:30:00Z'), '2026-12-01', last).due, false);
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-02T14:00:00Z'), '2026-12-01', last).due, true);
+    // A new newest session is a new question, whatever the clock says.
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-03T12:30:00Z'), '2026-12-01', { ...last, at: Date.parse('2026-12-03T12:20:00Z') }).due, true);
+  });
+  test('an empty table is due', () => {
+    assert.equal(fiiDiiSyncDue(new Date('2026-12-02T09:30:00Z'), null).due, true);
+  });
+});

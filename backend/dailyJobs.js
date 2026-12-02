@@ -231,6 +231,51 @@ async function runIndiaFlowRecording() {
   return { ...r, verdict: snapshot.settled?.label || null, sessionDate };
 }
 
+// FII/DII cash flows: the gateway's catch-up for the Market Data Sync workflow.
+//
+// fii_dii_activity is written by that workflow (scraper/sync.js) on GitHub's
+// scheduler, which is best-effort: through November 2026 its runs started 6 to
+// 14 hours after the 19:00 IST cron, one of the two daily slots never ran at
+// all, and on 2026-12-01 neither did — no run between 09:32 IST that morning
+// (still fetching 11-30) and the next afternoon. NSE's endpoint serves only
+// the latest session, so a day can be fetched from its evening until the next
+// session's figures replace it, roughly 24 hours, and never after. 12-01 was
+// saved by hand on 12-02 at 15:00 IST with a few hours to spare.
+//
+// So the gateway also asks, every tick, whether the table holds the newest
+// session NSE could have posted, and fetches only when it does not. Same row,
+// same endpoint, upsert on trade_date: whichever of the two lands first wins
+// and the other changes nothing. A holiday or a late publication looks the
+// same from here — NSE still serving the session the table has — so after
+// such an answer it waits an hour before asking again.
+const FII_DII_RECHECK_MS = 60 * 60 * 1000;
+function fiiDiiSyncDue(now = new Date(), tableLast = null, lastCheck = null) {
+  const newest = require('./indiaMoneyFlow').newestPostableSession(now);
+  if (tableLast && tableLast >= newest) return { due: false, newest, reason: `have ${tableLast}, the newest session NSE could have posted` };
+  if (lastCheck && lastCheck.newest === newest && now.getTime() - lastCheck.at < FII_DII_RECHECK_MS) {
+    return { due: false, newest, reason: `NSE was still serving ${lastCheck.served} within the hour` };
+  }
+  return { due: true, newest };
+}
+let lastFiiDiiCheck = null;
+
+async function runFiiDiiSync(now = new Date()) {
+  const tableLast = await latestDate('fii_dii_activity', 'trade_date');
+  const decision = fiiDiiSyncDue(now, tableLast, lastFiiDiiCheck);
+  if (!decision.due) return { skipped: decision.reason };
+  // Direct API call, then the report page in Chrome — the workflow's path.
+  // One attempt: the next tick is the retry, and a failure has to reach the
+  // status page rather than be absorbed here.
+  const row = await require('./scraper/sync').fetchFiiDii();
+  if (tableLast && row.trade_date <= tableLast) {
+    lastFiiDiiCheck = { at: now.getTime(), newest: decision.newest, served: row.trade_date };
+    return { skipped: `NSE still serving ${row.trade_date}` };
+  }
+  const { error } = await supabase.from('fii_dii_activity').upsert([row], { onConflict: 'trade_date' });
+  if (error) throw new Error(`fii_dii_activity: ${error.message}`);
+  return { synced: row.trade_date, was: tableLast };
+}
+
 // RRG rotation recording (rrg/rotation.js → signals/record.recordRrgEntries).
 //
 // Weekly, not daily: a quadrant entry is a fact about a completed week. The
@@ -339,7 +384,7 @@ async function runDailyJobs({ force = false, privateOnly = false } = {}) {
 }
 
 async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
-  const out = { ranAt: new Date().toISOString(), picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
+  const out = { ranAt: new Date().toISOString(), fiiDii: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
 
   // Trades first, and on EVERY tick rather than once a day. Kite exposes only
   // the CURRENT day's fills, so a day this does not run is a day whose trades
@@ -362,6 +407,16 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   }
 
   if (!privateOnly) {
+  // First of the market jobs: cheap, and the only one here whose source
+  // forgets a missed day within hours. See fiiDiiSyncDue.
+  try {
+    out.fiiDii = await runFiiDiiSync();
+    if (out.fiiDii.synced) console.log(`[daily] FII/DII ${out.fiiDii.synced} synced (table was at ${out.fiiDii.was})`);
+  } catch (err) {
+    out.fiiDii = { error: err.message };
+    console.warn('[daily] FII/DII catch-up failed (will retry next tick):', err.message);
+  }
+
   try {
     const state = await picksSnapshotDue();
     if (force || state.due) {
@@ -632,4 +687,4 @@ function startDailyJobs(options = {}) {
   return () => { clearTimeout(first); clearInterval(timer); };
 }
 
-module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };
+module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, fiiDiiSyncDue, runFiiDiiSync, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };

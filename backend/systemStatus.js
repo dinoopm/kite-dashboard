@@ -30,6 +30,7 @@ const HOUR = 3600 * 1000;
 // having nothing to do: every pass of a healthy job counts as a success,
 // including "skipped: not due". The gateway ticks every 30 minutes.
 const JOBS = {
+  fiiDii:         { label: 'FII / DII flows catch-up',    quietHours: 6 },
   picks:          { label: 'Indian picks snapshot',       quietHours: 6 },
   emissions:      { label: 'Indian signal recording',     quietHours: 6 },
   universeBaseline: { label: 'Indian stock-universe baseline', quietHours: 6 },

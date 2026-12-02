@@ -151,9 +151,12 @@ const FEEDS = [
   // One row per session, written by the Market Data Sync workflow. Added after
   // 2026-11-13, when NSE started refusing the scraper's homepage handshake and
   // the day's row only existed because someone noticed GitHub's failure email.
-  // NSE serves only the latest session, so a missed day is lost once the next
-  // one is published — two sessions of grace is the last moment it can be saved.
-  { table: 'fii_dii_activity',       col: 'trade_date', grace: 2, label: 'FII / DII flows' },
+  // NSE serves only the latest session, so a missed day is lost on the evening
+  // of the next one. One session of grace, not two: two kept 12-01's hole green
+  // through all of 12-02, the only day it could still be fetched, and would
+  // have turned red on 12-03 when nothing could be done. Red while the next
+  // session trades is the alarm with time left to act on it.
+  { table: 'fii_dii_activity',       col: 'trade_date', grace: 1, label: 'FII / DII flows' },
   // A stalled macro sync is invisible otherwise: the panel keeps rendering
   // last week's regime with no indication that nothing has updated it. Three
   // sessions of grace covers a long weekend plus one missed run.

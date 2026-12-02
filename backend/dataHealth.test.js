@@ -143,3 +143,20 @@ describe('feeds whose write days are not trading days', () => {
     }
   });
 });
+
+describe('feeds NSE serves for the latest session only', () => {
+  const { FEEDS } = require('./dataHealth');
+
+  // NSE's fiidiiTradeReact serves only the latest session, so a missed day can
+  // be fetched until the evening of the NEXT session and never after. On
+  // 2026-12-01 the Market Data Sync run never fired; with two sessions of grace
+  // the feed stayed green through all of 12-02 — the one day the row could
+  // still be saved — and would have gone red on 12-03, once it was gone.
+  test('FII / DII flows go stale while the missed session can still be fetched', () => {
+    const fii = FEEDS.find(f => f.table === 'fii_dii_activity');
+    const before = ['2026-11-27', '2026-11-30', '2026-12-01'];
+    const during = [...before, '2026-12-02'];
+    assert.equal(checkFreshness('2026-11-30', before, { graceSessions: fii.grace }).stale, false, 'early 12-02: the 12-01 row may still land');
+    assert.equal(checkFreshness('2026-11-30', during, { graceSessions: fii.grace }).stale, true, '12-02 trading, 12-01 still missing: NSE drops it this evening');
+  });
+});

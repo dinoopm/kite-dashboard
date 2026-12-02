@@ -1,9 +1,12 @@
 const axios = require('axios');
-const puppeteer = require('puppeteer');
-const { createClient } = require('@supabase/supabase-js');
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 const { withRetry } = require('./withRetry');
+
+// Two callers: the Market Data Sync workflow runs this file, and the gateway's
+// daily jobs import fetchFiiDii to catch up a day that workflow missed (see
+// fiiDiiSyncDue in dailyJobs.js). So nothing below the definitions runs on
+// require — run() ends in process.exit(1), which inside the gateway would take
+// the server down — and Chrome and the .env load only when actually needed.
 
 // `--dry-run` fetches and prints the row without touching Supabase, so the NSE
 // side can be checked from any machine without writing to the live table.
@@ -69,6 +72,7 @@ async function fetchDirect() {
 // does. Matched on path alone because the page calls the API on
 // www.nseindia.in, not .com (seen 2026-11-13).
 async function fetchViaBrowser() {
+    const puppeteer = require('puppeteer');
     const browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
     try {
         const page = await browser.newPage();
@@ -112,6 +116,7 @@ async function run() {
             return;
         }
 
+        const { createClient } = require('@supabase/supabase-js');
         const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
         const { error } = await supabase
             .from('fii_dii_activity')
@@ -126,4 +131,9 @@ async function run() {
     }
 }
 
-run();
+if (require.main === module) {
+    require('dotenv').config({ path: path.join(__dirname, '../../.env') });
+    run();
+}
+
+module.exports = { fetchFiiDii, toRow, formatDate };
