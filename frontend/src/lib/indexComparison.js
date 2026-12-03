@@ -17,6 +17,15 @@ function timeKey(bar, intraday) {
 
 // Use actual matching sessions only. Missing sessions are gaps, never a
 // carried-forward index value. Every plotted series shares one baseline.
+//
+// That baseline is the first session every selected index has, so an index
+// whose Kite history begins after the range does cut the whole chart, the
+// stock's line included. On Kite, NIFTY 50 begins 2000-01-03 like old stocks,
+// NIFTY MIDCAP 100 around 2003 and NIFTY SMLCAP 250 on 2005-04-01, so on MAX
+// for a 2000-era stock the chart starts in 2005 while the period cards still
+// cover from 2000. `lateStarts` names each index that begins after the
+// range's first session (`rangeStart`) and the session it begins on, so the
+// page can say which one moved the start instead of only that something did.
 export function buildIndexComparison(stock, benchmarks, intraday = false) {
   const rows = stock.filter(bar => positive(bar?.close) && timeKey(bar, intraday))
   const firstKey = rows[0] && timeKey(rows[0], intraday)
@@ -29,8 +38,13 @@ export function buildIndexComparison(stock, benchmarks, intraday = false) {
   const baseline = timeKey(rows[start], intraday)
   const base = Number(rows[start].close)
   const indices = maps.map(([id]) => id)
+  const lateStarts = maps
+    .map(([id, map]) => [id, rows.findIndex(bar => map.has(timeKey(bar, intraday)))])
+    .filter(([, first]) => first > 0)
+    .map(([id, first]) => ({ id, date: rows[first].date }))
   return {
     base, startDate: rows[start].date, shortened: baseline !== firstKey,
+    rangeStart: rows[0].date, lateStarts,
     endMissing: maps.filter(([, map]) => !map.has(lastKey)).map(([id]) => id),
     indices, unavailable: Object.keys(benchmarks).filter(id => !indices.includes(id)),
     data: rows.slice(start).map(bar => {

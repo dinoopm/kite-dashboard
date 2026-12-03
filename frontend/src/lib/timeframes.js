@@ -66,3 +66,74 @@ export function yearsSince(firstDate, today = new Date()) {
   const ms = today - new Date(y, m - 1, d);
   return ms < 0 ? 0 : Math.round((ms / (365.25 * 86400000)) * 10) / 10;
 }
+
+// ─── Saying on the page how far back the history goes ──────────────────────
+//
+// MEESHO listed on 2025-12-10. Its row is 1D … YTD, MAX, and MAX ends a year
+// back, which read as "MAX is broken, I need more years" — the first date was
+// only in a hover tooltip. So the page prints it, in words that cannot claim a
+// year the stock has not completed: yearsSince rounds 359 days up to "1.0
+// years", right beside a row with no 1Y button. historySpan counts in days
+// until the 1Y button exists, then in years floored from the same month
+// arithmetic the buttons use.
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// Kite's day candles for anything older begin on the first session of 2000
+// (2000-01-03; NIFTY 50 too). A first date in these two weeks is Kite's floor,
+// not the listing day.
+const KITE_DAILY_FLOOR_END = '2000-01-15';
+
+/** "2025-12-10" → "Dec 10, 2025", the style the chart axis, period cards and compare note print. */
+export function formatDay(iso) {
+  if (typeof iso !== 'string' || !ISO.test(iso.slice(0, 10))) return iso;
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+}
+
+// Whole calendar months the stock has traded through, by the same test the
+// buttons use, so "1.0 years" appears exactly when 1Y does.
+function monthsCovered(firstDate, today) {
+  let n = 0;
+  while (n < 1200 && firstDate <= monthsBefore(today, n + 1)) n++;
+  return n;
+}
+
+/**
+ * How long since the first candle: "359 days" under a year, else "5.7 years"
+ * (floored, never rounded up). Null for an unknown date.
+ */
+export function historySpan(firstDate, today = new Date()) {
+  if (typeof firstDate !== 'string' || !ISO.test(firstDate)) return null;
+  const months = monthsCovered(firstDate, today);
+  if (months >= 12) return `${(Math.floor((months / 12) * 10) / 10).toFixed(1)} years`;
+  const [y, m, d] = firstDate.split('-').map(Number);
+  const days = Math.max(0, Math.round(
+    (Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) - Date.UTC(y, m - 1, d)) / 86400000));
+  return `${days} day${days === 1 ? '' : 's'}`;
+}
+
+/**
+ * One line under the timeframe row, or null when there is nothing to explain:
+ * - history shorter than 5 years: when it starts and which ranges that rules out;
+ * - MAX selected: what MAX covers, and whether Kite's 2000 floor cut it short.
+ *
+ * @param {string|null} firstDate YYYY-MM-DD, Kite's first day candle
+ * @param {string} timeframe the selected button
+ * @param {string[]} options the buttons offered (timeframesSince)
+ */
+export function historyCaption(firstDate, timeframe, options, today = new Date()) {
+  if (typeof firstDate !== 'string' || !ISO.test(firstDate)) return null;
+  const since = formatDay(firstDate);
+  const span = historySpan(firstDate, today);
+  if (firstDate < KITE_DAILY_FLOOR_END) {
+    return timeframe === 'MAX'
+      ? `MAX starts ${since}, where Kite's daily history begins (${span}). Older prices are not available from Kite.`
+      : null;
+  }
+  const firstMissing = ['1Y', '2Y', '3Y', '4Y', '5Y'].find(tf => !options.includes(tf));
+  if (firstMissing) {
+    return `First trading day on Kite: ${since}, ${span} ago. No older prices exist, so ${firstMissing} and longer are not offered; MAX shows all of it.`;
+  }
+  return timeframe === 'MAX' ? `MAX: everything since the first trading day on Kite, ${since} (${span}).` : null;
+}

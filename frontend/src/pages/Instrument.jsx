@@ -20,7 +20,7 @@ import EventBadge from '../components/EventBadge'
 import { BandStrip, MacdHistogram, MacdZeroStrip, IndicatorGroupCard } from '../components/IndicatorGraphics'
 import { explainMacd, explainBollinger } from '../lib/indicatorExplain'
 import { fmtDate } from '../lib/formatDate'
-import { timeframesSince, yearsSince } from '../lib/timeframes'
+import { timeframesSince, historySpan, historyCaption, formatDay } from '../lib/timeframes'
 import NewsPanel from '../components/NewsPanel'
 import IndexComparisonControls from '../components/IndexComparisonControls'
 import useIndexComparison from '../hooks/useIndexComparison'
@@ -1591,21 +1591,29 @@ function Instrument() {
                 const minLow = Math.min(...data.map(d => d.low));
                 const ret = endPrice - startPrice;
                 const retPct = ((ret / startPrice) * 100).toFixed(2);
+                // The dates each card covers, printed, so a range that came back
+                // shorter than its button (or a compare chart that starts later)
+                // is visible instead of quietly changing what the numbers mean.
+                const spanStyle = { display: 'block', fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.25rem' };
+                const span = `${data[0].date} – ${data[data.length - 1].date}`;
                 return (
                   <>
                     <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
                       <span className="label" style={{ fontSize: '0.85rem' }}>Period High</span>
                       <span className="value" style={{ fontSize: '1.25rem' }}>₹{maxHigh.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                      <span style={spanStyle}>{span}</span>
                     </div>
                     <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
                       <span className="label" style={{ fontSize: '0.85rem' }}>Period Low</span>
                       <span className="value" style={{ fontSize: '1.25rem' }}>₹{minLow.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                      <span style={spanStyle}>{span}</span>
                     </div>
                     <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
                       <span className="label" style={{ fontSize: '0.85rem' }}>Period Returns</span>
                       <span className={`value ${ret >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.25rem' }}>
                         {ret >= 0 ? '+' : ''}₹{ret.toLocaleString('en-IN', { maximumFractionDigits: 2 })} ({retPct}%)
                       </span>
+                      <span style={spanStyle}>From the {data[0].date} close to {liveConsistent ? 'the live price' : `the ${data[data.length - 1].date} close`}</span>
                     </div>
                   </>
                 );
@@ -1620,7 +1628,7 @@ function Instrument() {
               <button
                 key={tf}
                 onClick={() => setTimeframe(tf)}
-                title={tf === 'MAX' && firstDate ? `Since the first trading day on Kite, ${fmtDate(firstDate)} (${yearsSince(firstDate)} years)` : undefined}
+                title={tf === 'MAX' && firstDate ? `Since the first trading day on Kite, ${formatDay(firstDate)} (${historySpan(firstDate)})` : undefined}
                 style={{
                   background: timeframe === tf ? 'var(--accent)' : 'var(--bg-panel)',
                   color: timeframe === tf ? '#fff' : 'var(--text-primary)',
@@ -1691,6 +1699,16 @@ function Instrument() {
               </button>
             )}
           </div>
+
+          {/* How far back this stock's history goes, in words. MEESHO (listed
+              10 Dec 2025) showed 1D … YTD, MAX with MAX ending a year back, which
+              read as a broken MAX; the first date was only in a tooltip. */}
+          {(() => {
+            const line = historyCaption(firstDate, timeframe, tfOptions);
+            return line && (
+              <p style={{ margin: '-0.5rem 0 0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{line}</p>
+            );
+          })()}
 
           <IndexComparisonControls model={indexComparison} loading={loading} />
 

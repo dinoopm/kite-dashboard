@@ -70,3 +70,29 @@ test('broker errors and malformed responses are failures rather than an empty co
   assert.throws(() => parseKiteResponse({ content: [] }), /incomplete/)
   assert.throws(() => parseKiteResponse({ content: [{ text: 'invalid' }] }))
 })
+
+// MAX on a 2000-era stock: NIFTY 50 reaches back as far as the stock does on
+// Kite, NIFTY SMLCAP 250 only to 2005-04-01. The chart has to start where both
+// exist, and the page has to be able to say which index moved it and to when.
+test('names each index whose history begins after the range, and the session it begins on', () => {
+  const day = (iso, close) => ({ timestamp: `${iso}T00:00:00+05:30`, date: iso, close })
+  const stock = [day('2000-01-03', 10), day('2000-01-04', 11), day('2005-04-01', 50), day('2005-04-04', 55)]
+  const result = buildIndexComparison(stock, {
+    nifty50: stock.map(bar => ({ date: bar.timestamp, close: 1000 })),
+    smallcap250: [{ date: '2005-04-01T00:00:00+05:30', close: 1000 }, { date: '2005-04-04T00:00:00+05:30', close: 1100 }],
+  })
+  assert.equal(result.rangeStart, '2000-01-03')
+  assert.equal(result.startDate, '2005-04-01')
+  assert.equal(result.shortened, true)
+  assert.deepEqual(result.lateStarts, [{ id: 'smallcap250', date: '2005-04-01' }])
+  assert.equal(result.data[0].stockReturn, 0, 'the stock line is rebased at the shared start too')
+})
+
+test('no late starts when every index covers the whole range', () => {
+  const result = buildIndexComparison([bar('01', 100), bar('02', 110)], {
+    nifty50: [indexBar('01', 200), indexBar('02', 210)],
+  })
+  assert.deepEqual(result.lateStarts, [])
+  assert.equal(result.rangeStart, 'Sep 1, 2026')
+  assert.equal(result.shortened, false)
+})
