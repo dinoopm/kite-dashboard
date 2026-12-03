@@ -10,6 +10,7 @@ import { fetchWithAbort } from '../../hooks/useFetchWithAbort';
 import { W_1W, W_1M, W_3M, rsiMultiplierFor, rsi14At, computeScoreMap } from '../../lib/sectorAnalytics';
 import { adx14 as computeAdx14 } from '../../lib/indicators';
 import { historyPricingInputs, returnsAtPrice, mergeIndexQuote, quoteLabel, quoteFeedLabel } from '../../lib/usIndexPricing';
+import { ma50Trend } from '../../lib/ma50Cross';
 
 // ─── RRG Color Palette ─────────────────────────────────────────
 const RRG_COLORS = [
@@ -59,7 +60,7 @@ const emptyRowFor = (entry) => ({
   price: 0, '1D': null,
   '1W': null, '1M': null, '3M': null, '6M': null, '1Y': null, '2Y': null, '3Y': null,
   sparkline: null, aboveSma50: null, rsi14: null, dist52WHigh: null, rs1M: null,
-  adx14: null,
+  adx14: null, ma50: null,
 });
 
 // ─── localStorage snapshot for instant paint on revisit ────────
@@ -533,6 +534,13 @@ function UsIndices() {
       // the full OHLC bars are still in scope.
       const adx14 = sorted.length >= 29 ? +computeAdx14(sorted).toFixed(1) : null;
 
+      // When each row last crossed its 50-day average, from the full series:
+      // the 120-bar tail kept below would leave a cross older than ~70
+      // sessions undatable. Same closes and average as pricingInputs; while
+      // today's session trades its bar is left out, and a live price across
+      // the line from the last finished close shows as "crossing now".
+      const ma50 = ma50Trend(sorted);
+
       // Commodity rows + NIFTY 50 (commodity-chart benchmark) retain the full
       // daily series for the normalized performance line chart. All other rows
       // keep a compact 120-bar tail — enough for the momentum ranking's
@@ -545,13 +553,13 @@ function UsIndices() {
 
       setData(prevData => prevData.map(item =>
         item.id === index.id
-          ? { ...item, sparkline, aboveSma50, rsi14, adx14, history, pricingInputs, ...returnsAtPrice(pricingInputs, item.price || latestPrice) }
+          ? { ...item, sparkline, aboveSma50, rsi14, adx14, history, pricingInputs, ma50, ...returnsAtPrice(pricingInputs, item.price || latestPrice) }
           : item
       ));
     } else {
       setData(prevData => prevData.map(item =>
         item.id === index.id
-          ? { ...item, '1W': 0, '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '2Y': 0, '3Y': 0, sparkline: null, aboveSma50: null, rsi14: null }
+          ? { ...item, '1W': 0, '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '2Y': 0, '3Y': 0, sparkline: null, aboveSma50: null, rsi14: null, ma50: null }
           : item
       ));
     }
