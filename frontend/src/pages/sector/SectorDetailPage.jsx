@@ -10,6 +10,7 @@ import { breakoutRank, breakoutLabel } from '../../lib/breakout';
 import { extendedColumn, extendedFor, extendedQuoteLine } from '../../lib/usSession';
 import { fetchWithAbort } from '../../hooks/useFetchWithAbort';
 import { computeSectorBreadth } from '../../lib/sectorBreadth';
+import { smaCrosses } from '../../lib/smaCross';
 import {
   W_1W, W_1M, W_3M,
   calculateHistoricalReturns, computeRsi14, rsiMultiplierFor,
@@ -324,7 +325,7 @@ export default function SectorDetailPage({ market }) {
           price, '1D': change1D, ext: q?.out_of_hours ?? null,
           '1W': null, '1M': null, '3M': null, '6M': null, '1Y': null, '2Y': null, '3Y': null,
           rsi14: null, sma20: null, sma50: null, sma200: null, aboveSma20: null, aboveSma50: null, aboveSma200: null,
-          breakout: null, weeklyHighs: null, pastRawMomentum: null, histLoaded: false,
+          smaCross: null, breakout: null, weeklyHighs: null, pastRawMomentum: null, histLoaded: false,
         };
       });
       setStockData(initial);
@@ -365,9 +366,12 @@ export default function SectorDetailPage({ market }) {
             pastRawMomentum = (r1w * W_1W + r1m * W_1M + r3m * W_3M) * rsiMultiplierFor(pastRsi14);
           }
         }
+        // When each average was last crossed, for the breadth cards. Same
+        // bars and the same >= test as aboveSma50/200 below (lib/smaCross.js).
+        const smaCross = smaCrosses(sorted, { periods: [50, 200], ...market.sessionClock });
         return {
           returns, price, prevDayClose, rsi14, sma20, sma50, sma200, lastClose,
-          breakout: breakoutRank(sorted), weeklyHighs, pastRawMomentum,
+          breakout: breakoutRank(sorted), weeklyHighs, pastRawMomentum, smaCross,
         };
       };
 
@@ -378,7 +382,7 @@ export default function SectorDetailPage({ market }) {
           // 1D from the history series so the row isn't a blank dash / flat
           // 0.00%. 1D uses the last two daily closes, matching how 1W–3Y are
           // derived. A real live price keeps its real-time price and 1D.
-          ? { ...s, ...p.returns, price: s.price || p.price, '1D': (!s.price && p.prevDayClose) ? ((p.price - p.prevDayClose) / p.prevDayClose) * 100 : s['1D'], rsi14: p.rsi14, sma20: p.sma20, sma50: p.sma50, sma200: p.sma200, aboveSma20: p.sma20 != null ? p.lastClose >= p.sma20 : null, aboveSma50: p.sma50 != null ? p.lastClose >= p.sma50 : null, aboveSma200: p.sma200 != null ? p.lastClose >= p.sma200 : null, breakout: p.breakout, weeklyHighs: p.weeklyHighs, pastRawMomentum: p.pastRawMomentum, histLoaded: true }
+          ? { ...s, ...p.returns, price: s.price || p.price, '1D': (!s.price && p.prevDayClose) ? ((p.price - p.prevDayClose) / p.prevDayClose) * 100 : s['1D'], rsi14: p.rsi14, sma20: p.sma20, sma50: p.sma50, sma200: p.sma200, aboveSma20: p.sma20 != null ? p.lastClose >= p.sma20 : null, aboveSma50: p.sma50 != null ? p.lastClose >= p.sma50 : null, aboveSma200: p.sma200 != null ? p.lastClose >= p.sma200 : null, smaCross: p.smaCross, breakout: p.breakout, weeklyHighs: p.weeklyHighs, pastRawMomentum: p.pastRawMomentum, histLoaded: true }
           : s
       ));
 

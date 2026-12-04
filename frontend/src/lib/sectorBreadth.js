@@ -10,6 +10,8 @@
 // sessions). Every dimension then excludes rows whose own field is null, so
 // each degrades independently while the table is still loading.
 
+import { sessionCalendar, crossView, orderByCross } from './smaCross.js';
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Verdict thresholds shared by the composite score and the panel's zone colors.
@@ -41,7 +43,17 @@ export function computeSectorBreadth(rows) {
   const pct200 = (above200.length / loaded.length) * 100;
   const below200 = loaded.filter(s => s.aboveSma200 === false);
   // Symbol and token travel with the name so the panel can link each stock.
-  const ref = s => ({ name: s.name, symbol: s.symbol, token: s.token });
+  // Where the row carries its cross history (row.smaCross, lib/smaCross.js)
+  // the stock also carries when it crossed that average, and each list reads
+  // newest cross first. Sessions are counted on the calendar all loaded stocks
+  // share, so a suspended stock's cross does not look more recent than it was.
+  const calendar = sessionCalendar(loaded.map(s => s.smaCross?.sessions));
+  const ref = (s, period, liveAbove) => {
+    const base = { name: s.name, symbol: s.symbol, token: s.token };
+    const cross = crossView(s.smaCross?.[period], liveAbove, calendar);
+    return cross ? { ...base, cross } : base;
+  };
+  const list = (rows, period, key) => orderByCross(rows.map(s => ref(s, period, s[key])));
   const sma = {
     pct50,
     count50: with50.length,
@@ -50,10 +62,10 @@ export function computeSectorBreadth(rows) {
     below50names: below50.map(s => s.name),
     above200names: above200.map(s => s.name),
     below200names: below200.map(s => s.name),
-    above50stocks: above50.map(ref),
-    below50stocks: below50.map(ref),
-    above200stocks: above200.map(ref),
-    below200stocks: below200.map(ref),
+    above50stocks: list(above50, 50, 'aboveSma50'),
+    below50stocks: list(below50, 50, 'aboveSma50'),
+    above200stocks: list(above200, 200, 'aboveSma200'),
+    below200stocks: list(below200, 200, 'aboveSma200'),
   };
 
   // ── Advance / decline (today) ──

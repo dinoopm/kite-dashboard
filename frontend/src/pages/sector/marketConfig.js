@@ -58,6 +58,10 @@ export const INDIA_MARKET = {
   instrumentHref: (s) => `/instrument/${s.token}?symbol=${encodeURIComponent(s.symbol)}`,
   // Technical Alerts is backed by /api/sector-alerts, which is India-only.
   hasAlertsTab: true,
+  // When a daily bar counts as a finished close, for the breadth cards' cross
+  // dates (lib/smaCross.js): 16:00 IST, half an hour after NSE's bell, so the
+  // closing price is in before a cross is dated on it.
+  sessionClock: { timeZone: 'Asia/Kolkata', closeMinutes: 16 * 60 },
   rrgExtraProps: (constituents) => ({
     subtitleFn: subtitleFromConstituents(constituents),
   }),
@@ -75,6 +79,8 @@ export const US_MARKET = {
   instrumentHref: (s) => `/us/${encodeURIComponent(s.token)}`,
   // No /api/us/sector-alerts endpoint exists, so the tab stays hidden.
   hasAlertsTab: false,
+  // 16:15 New York, the cut lib/ma50Cross.js and rrg/series.js use.
+  sessionClock: { timeZone: 'America/New_York', closeMinutes: 16 * 60 + 15 },
   // US names trade 4 AM–8 PM ET around the regular session; /api/us/quotes
   // returns that print beside the regular close when asked (`outOfHours`).
   // India's quotes have no equivalent, so it never asks.
