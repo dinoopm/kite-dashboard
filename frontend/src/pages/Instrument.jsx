@@ -20,7 +20,7 @@ import EventBadge from '../components/EventBadge'
 import { BandStrip, MacdHistogram, MacdZeroStrip, IndicatorGroupCard } from '../components/IndicatorGraphics'
 import { explainMacd, explainBollinger } from '../lib/indicatorExplain'
 import { fmtDate } from '../lib/formatDate'
-import { timeframesSince, historySpan, historyCaption, formatDay } from '../lib/timeframes'
+import { timeframesSince, startsBeforeHistory, historySpan, historyCaption, formatDay } from '../lib/timeframes'
 import NewsPanel from '../components/NewsPanel'
 import IndexComparisonControls from '../components/IndexComparisonControls'
 import useIndexComparison from '../hooks/useIndexComparison'
@@ -580,16 +580,20 @@ function Instrument() {
   const [error, setError] = useState(null)
   // First trading day (Kite's first daily candle), keyed by token so an answer
   // for the previous stock is simply ignored, with no reset effect. It decides
-  // which timeframe buttons exist: a stock listed two years ago gets no 3Y-5Y.
+  // how far past 5Y the timeframe buttons go and which are marked as cut short.
   const [firstCandle, setFirstCandle] = useState({ token: null, date: null })
   const firstDate = firstCandle.token === token ? firstCandle.date : null
   const tfOptions = useMemo(() => timeframesSince(firstDate), [firstDate])
   const [timeframeChoice, setTimeframe] = useState('1M')
-  // A choice carried over from another stock that this one can't honour (5Y on
-  // a two-year-old listing) becomes MAX, the honest version of "as far back as
-  // it goes". Until the first date is known, the choice stands.
+  // A choice carried over from another stock that has no button here (20Y on a
+  // 2012 listing) becomes MAX. Until the first date is known, the choice stands.
   const timeframe = !firstDate || tfOptions.includes(timeframeChoice) ? timeframeChoice : 'MAX'
-  const indexComparison = useIndexComparison(data, timeframe, token)
+  // What is fetched. A range that starts before the first candle loads MAX, so
+  // "the same as MAX" is exact: the server counts 6M as 180 days, and a stock
+  // 182 days old would otherwise lose its first two sessions, and its compare
+  // indices theirs.
+  const dataRange = startsBeforeHistory(timeframe, firstDate) ? 'MAX' : timeframe
+  const indexComparison = useIndexComparison(data, dataRange, token)
   const comparison = indexComparison.comparison
   const comparing = comparison.base != null
   const priceChartData = comparing ? comparison.data : data
@@ -1001,7 +1005,7 @@ function Instrument() {
       try {
         setLoading(true)
         setError(null)
-        const res = await fetchWithAbort(`/api/historical/${token}?tf=${timeframe}&t=${Date.now()}`, { signal: controller.signal })
+        const res = await fetchWithAbort(`/api/historical/${token}?tf=${dataRange}&t=${Date.now()}`, { signal: controller.signal })
         const resData = await res.json()
 
         if (resData.isError || resData.error) {
@@ -1027,7 +1031,7 @@ function Instrument() {
               return {
                 timestamp: c.date,
                 dateObj: new Date(c.date),
-                date: timeframe === '1D'
+                date: dataRange === '1D'
                   ? c.date.substring(11, 16) // Extracts "09:15" directly from "2026-04-07T09:15:00+05:30"
                   : safeDate,
                 open: c.open,
@@ -1040,7 +1044,7 @@ function Instrument() {
               };
             })
 
-            if (timeframe === '1D' && fullChartData.length > 0) {
+            if (dataRange === '1D' && fullChartData.length > 0) {
               const lastDateStr = fullChartData[fullChartData.length - 1].dateObj.toDateString();
               const todayData = fullChartData.filter(c => c.dateObj.toDateString() === lastDateStr);
               setData(todayData)
@@ -1061,7 +1065,7 @@ function Instrument() {
 
     fetchHistoricalData()
     return () => controller.abort();
-  }, [token, timeframe])
+  }, [token, dataRange])
 
   // Navigating to another instrument reuses this component, so drop the
   // previous stock's deep history — the fetch below re-runs when it's needed.
@@ -1624,25 +1628,29 @@ function Instrument() {
           {/* Chart Configuration */}
           <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ fontWeight: 'bold', color: 'var(--text-secondary)', marginRight: '0.5rem' }}></span>
-            {tfOptions.map(tf => (
-              <button
-                key={tf}
-                onClick={() => setTimeframe(tf)}
-                title={tf === 'MAX' && firstDate ? `Since the first trading day on Kite, ${formatDay(firstDate)} (${historySpan(firstDate)})` : undefined}
-                style={{
-                  background: timeframe === tf ? 'var(--accent)' : 'var(--bg-panel)',
-                  color: timeframe === tf ? '#fff' : 'var(--text-primary)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '4px',
-                  padding: '0.4rem 0.8rem',
-                  cursor: 'pointer',
-                  fontWeight: timeframe === tf ? 'bold' : 'normal',
-                  transition: 'all 0.2s'
-                }}
-              >
-                {tf}
-              </button>
-            ))}
+            {tfOptions.map(tf => {
+              const cutShort = startsBeforeHistory(tf, firstDate);
+              return (
+                <button
+                  key={tf}
+                  onClick={() => setTimeframe(tf)}
+                  title={cutShort ? `Starts before the first trading day on Kite, ${formatDay(firstDate)}. Shows everything since then, the same as MAX.`
+                    : tf === 'MAX' && firstDate ? `Since the first trading day on Kite, ${formatDay(firstDate)} (${historySpan(firstDate)})` : undefined}
+                  style={{
+                    background: timeframe === tf ? 'var(--accent)' : 'var(--bg-panel)',
+                    color: timeframe === tf ? '#fff' : cutShort ? 'var(--text-secondary)' : 'var(--text-primary)',
+                    border: cutShort ? '1px dashed var(--text-secondary)' : '1px solid var(--border)',
+                    borderRadius: '4px',
+                    padding: '0.4rem 0.8rem',
+                    cursor: 'pointer',
+                    fontWeight: timeframe === tf ? 'bold' : 'normal',
+                    transition: 'all 0.2s'
+                  }}
+                >
+                  {tf}
+                </button>
+              );
+            })}
             {timeframe !== '1D' && (
               <button
                 onClick={() => setShowBreakouts(v => !v)}
@@ -1701,10 +1709,10 @@ function Instrument() {
           </div>
 
           {/* How far back this stock's history goes, in words. MEESHO (listed
-              10 Dec 2025) showed 1D … YTD, MAX with MAX ending a year back, which
-              read as a broken MAX; the first date was only in a tooltip. */}
+              10 Dec 2025) had a MAX ending a year back, which read as a broken
+              MAX; the first date was only in a tooltip. */}
           {(() => {
-            const line = historyCaption(firstDate, timeframe, tfOptions);
+            const line = historyCaption(firstDate, timeframe);
             return line && (
               <p style={{ margin: '-0.5rem 0 0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{line}</p>
             );
