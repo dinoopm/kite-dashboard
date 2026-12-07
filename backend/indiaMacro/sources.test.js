@@ -49,3 +49,36 @@ test('current policy rate remains usable when MPC history fails', async () => {
   const sources=createSources({fetchImpl:async url=>url==='https://www.rbi.org.in/'?new Response('<table><tr><td>Policy Repo Rate</td><td>5.25%</td></tr></table>'):new Response('',{status:404}),wait:async()=>{}});
   const [o]=await sources.repo(); assert.equal(o.value,5.25); assert.equal(o.historyIncomplete,true);
 });
+test('connection failures name the host and the real cause, and only network-level ones count as transient', async () => {
+  const failing = cause => async () => { throw new TypeError('fetch failed', { cause }); };
+  const code = c => Object.assign(new Error(c), { code: c });
+  let calls = 0;
+  const e = await request('https://cga.nic.in/x', { fetchImpl: async (...a) => { calls++; return failing(code('UND_ERR_CONNECT_TIMEOUT'))(...a); }, wait: async () => {} }).catch(x => x);
+  assert.equal(calls, 3); assert.equal(e.transient, true); assert.match(e.message, /cga\.nic\.in/); assert.match(e.message, /UND_ERR_CONNECT_TIMEOUT/);
+  // Node's happy-eyeballs connect reports several addresses at once.
+  const agg = Object.assign(new AggregateError([code('ETIMEDOUT')]), {});
+  assert.equal((await request('https://www.rbi.org.in/', { fetchImpl: failing(agg), wait: async () => {} }).catch(x => x)).transient, true);
+  // Our own 12 s abort, from fetch and from axios.
+  for (const t of [Object.assign(new Error('aborted'), { name: 'TimeoutError' }), Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' })]) {
+    const x = await request('https://api.mospi.gov.in/', { fetchImpl: async () => { throw t; }, wait: async () => {} }).catch(y => y);
+    assert.equal(x.transient, true); assert.match(x.message, /no response within 12 s/);
+  }
+  // A certificate does not renew itself overnight; that needs someone now.
+  const tls = await request('https://cga.nic.in/', { fetchImpl: failing(code('CERT_HAS_EXPIRED')), wait: async () => {} }).catch(x => x);
+  assert.equal(tls.transient, false); assert.match(tls.message, /CERT_HAS_EXPIRED/);
+  assert.equal((await request('https://cga.nic.in/', { fetchImpl: async () => new Response('', { status: 503 }), wait: async () => {} }).catch(x => x)).transient, true);
+  assert.equal((await request('https://cga.nic.in/', { fetchImpl: async () => new Response('', { status: 404 }), wait: async () => {} }).catch(x => x)).transient, false);
+});
+test('CGA unreachable is reported as such, without a second round against the same host for last year', async () => {
+  const urls = [];
+  const sources = createSources({ fetchImpl: async url => { urls.push(url); throw new TypeError('fetch failed', { cause: Object.assign(new Error('x'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }); }, now: () => new Date('2026-12-06T21:25:00Z'), wait: async () => {} });
+  const e = await sources.fiscal().catch(x => x);
+  assert.equal(e.transient, true); assert.match(e.message, /cga\.nic\.in/);
+  assert.deepEqual([...new Set(urls)], ['https://cga.nic.in/MonthlyReport/Published/6/2026-2027.aspx']);
+});
+test('CGA still falls back to last fiscal year when this year has nothing published yet', async () => {
+  const urls = [];
+  const sources = createSources({ fetchImpl: async url => { urls.push(url); return new Response('<p>no months yet</p>'); }, now: () => new Date('2027-04-10T12:00:00Z'), wait: async () => {} });
+  await assert.rejects(sources.fiscal(), /CGA published months unavailable/);
+  assert.deepEqual(urls, ['https://cga.nic.in/MonthlyReport/Published/6/2027-2028.aspx', 'https://cga.nic.in/MonthlyReport/Published/6/2026-2027.aspx']);
+});

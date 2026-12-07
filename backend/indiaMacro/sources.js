@@ -17,17 +17,35 @@ async function officialFetch(url, options) {
   const r = await axios.get(url, { headers: options.headers, signal: options.signal, httpsAgent: mospiAgent, responseType: 'text', transformResponse: [x => x], validateStatus: () => true, maxContentLength: 5 * 1024 * 1024, maxRedirects: 0 });
   return new Response(r.data, { status: r.status, headers: r.headers });
 }
+// Connection-level failures a later check can plausibly get past: the host was
+// down, slow or dropped the socket. TLS and certificate errors are deliberately
+// absent, as is anything unrecognised — those do not fix themselves (MoSPI's
+// legacy-renegotiation requirement needed a code change), so they alarm at once.
+const TRANSIENT_NETWORK = new Set(['TIMEOUT', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'EAI_AGAIN', 'ENOTFOUND', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED']);
+// Node's fetch reports every connection failure as the bare "fetch failed" and
+// hides the reason in `cause`; that bare text is all the CGA failure of 6 Dec
+// 2026 (21:25 UTC) left behind, on the dashboard card and in the Actions log alike. Name the
+// host and the code instead. axios (MoSPI) puts the code on the error itself,
+// and both report our own AbortSignal timeout as a cancellation.
+function networkError(e, host) {
+  const code = e.name === 'TimeoutError' || e.name === 'AbortError' || e.code === 'ERR_CANCELED' ? 'TIMEOUT'
+    : e.cause?.code || e.cause?.errors?.[0]?.code || e.code || null;
+  const out = new Error(`Request to ${host} failed (${code === 'TIMEOUT' ? 'no response within 12 s' : code || e.cause?.message || e.message})`, { cause: e });
+  out.transient = TRANSIENT_NETWORK.has(code);
+  return out;
+}
 async function request(url, { fetchImpl = officialFetch, attempts = 3, wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  const host = new URL(url).hostname;
   let last;
   for (let i = 0; i < attempts; i++) {
     try {
       const r = await fetchImpl(url, { headers: HEADERS, signal: AbortSignal.timeout(12000) });
-      if (!r.ok) { const e = new Error(`Source HTTP ${r.status}`); e.retryable = r.status === 429 || r.status >= 500; e.retryAfter = Math.min(10000, Math.max(0, Number(r.headers.get('Retry-After')) * 1000 || 0)); throw e; }
+      if (!r.ok) { const e = new Error(`Source HTTP ${r.status} from ${host}`); e.retryable = e.transient = r.status === 429 || r.status >= 500; e.retryAfter = Math.min(10000, Math.max(0, Number(r.headers.get('Retry-After')) * 1000 || 0)); throw e; }
       return await r.text();
     } catch (e) {
-      last = e;
-      if (e.retryable === false || i === attempts - 1) throw e;
-      await wait(Math.max(e.retryAfter || 0, 500 * 2 ** i));
+      last = e.retryable === undefined ? networkError(e, host) : e;
+      if (last.retryable === false || i === attempts - 1) throw last;
+      await wait(Math.max(last.retryAfter || 0, 500 * 2 ** i));
     }
   }
   throw last;
@@ -169,7 +187,13 @@ function createSources({ fetchImpl = officialFetch, now = () => new Date(), wait
           if (!frame) throw new Error('CGA monthly accounts document missing');
           const url = officialLink(CGA, frame).split('?')[0];
           return parseFiscal(await get(url), url);
-        } catch(e) { last=e; }
+        } catch(e) {
+          // Last year's page is the fallback for a fiscal year with no month
+          // published yet, not for a host that is down: it is the same host,
+          // so retrying there only doubles the wait and buries the real error.
+          if (e.transient) throw e;
+          last=e;
+        }
       }
       throw last;
     },

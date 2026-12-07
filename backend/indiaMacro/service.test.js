@@ -32,3 +32,14 @@ test('invalid data cannot overwrite existing releases; manual refresh observes t
   const f=fixture();await f.service.sync();f.setValue(Infinity);await f.service.sync({force:true});assert.equal(f.stats().calls,6);
   f.advance(120000);const r=await f.service.sync({force:true});assert.equal(r.series.cpi.latest.value,4.82);assert.match(r.series.cpi.error,/invalid/);
 });
+test('results say whether a failure was transient and how many checks in a row have failed', async()=>{
+  const f=fixture();await f.service.sync();
+  const net=Object.assign(new Error('Request to cga.nic.in failed (UND_ERR_CONNECT_TIMEOUT)'),{transient:true});
+  f.sources.fiscal=async()=>{throw net};f.sources.cpi=async()=>{throw new Error('CPI filters changed')};
+  f.advance(120000);let r=(await f.service.sync({force:true})).results;
+  const by=k=>r.find(x=>x.key===k);
+  assert.deepEqual([by('fiscal').transient,by('fiscal').failures],[true,1]);
+  assert.deepEqual([by('cpi').transient,by('cpi').failures],[false,1]);
+  assert.deepEqual([by('gdp').transient,by('gdp').failures],[false,0]);
+  f.advance(120000);r=(await f.service.sync({force:true})).results;assert.equal(by('fiscal').failures,2);
+});

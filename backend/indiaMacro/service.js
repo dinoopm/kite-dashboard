@@ -28,12 +28,12 @@ function createIndiaMacroService({ store, sources, now = () => new Date() }) {
           const prior = entries[key]?.state;
           const checked = prior?.lastCheckedAt ? Date.parse(prior.lastCheckedAt) : 0;
           if (checked && now().getTime() - checked < (force ? 60000 : nextDelay(prior.failures || (prior.persistenceError ? 1 : 0)))) { results.push({ key, skipped: true }); continue; }
-          let observations, error = null;
+          let observations, error = null, transient = false;
           try {
             const raw = await sources[key]();
             if (!Array.isArray(raw) || !raw.length) throw new Error('No validated observations returned');
             observations = raw.map(o => validateObservation(key, o, now()));
-          } catch(e) { error = e.message; }
+          } catch(e) { error = e.message; transient = e.transient === true; }
           // Re-read shared state after fetching so an external sync's revisions
           // are carried forward. Every checkpoint remains immutable regardless.
           const fresh = await store.read(key);
@@ -46,7 +46,7 @@ function createIndiaMacroService({ store, sources, now = () => new Date() }) {
           };
           const written = await store.write(key, state);
           entries[key] = { state: written.storage === 'local' && written.warning ? { ...state, persistenceError: written.warning } : state, ...written };
-          results.push({ key, error, persistence: written.storage, added: state.observations.length - (previous.observations?.length || 0) });
+          results.push({ key, error, transient: !!error && transient, failures: state.failures, persistence: written.storage, added: state.observations.length - (previous.observations?.length || 0) });
         }
       }
       await Promise.all([worker(), worker(), worker()]);
