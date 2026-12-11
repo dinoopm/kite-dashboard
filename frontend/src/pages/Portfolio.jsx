@@ -5,6 +5,8 @@ import EyeIcon from '../components/EyeIcon'
 import StopProposals from '../components/StopProposals'
 import SignalScore from '../components/SignalScore'
 import { holdingPnl, splitGainsLosses } from '../lib/holdingsPnl'
+import { netPositions } from '../lib/dayPnl'
+import TodaysReturnsCard from '../components/TodaysReturnsCard'
 
 // X-Ray badge palette — same tones the analytics panels use.
 const XRAY_TONES = {
@@ -34,6 +36,9 @@ function XrayBadges({ badges }) {
 
 function Portfolio() {
   const [holdings, setHoldings] = useState(null)
+  // Net position rows for Today's Returns; null when they did not load, which
+  // the card says rather than treating as no positions.
+  const [positions, setPositions] = useState(null)
   const [xray, setXray] = useState(null) // /api/portfolio/xray — attention scores + badges per holding
   const [mfHoldings, setMfHoldings] = useState(null)
   const [companyNames, setCompanyNames] = useState({}) // symbol -> company name
@@ -63,12 +68,22 @@ function Portfolio() {
       setLoading(true)
       setError(null)
 
-      const [holdingsRes, mfRes] = await Promise.all([
+      const [holdingsRes, mfRes, positionsData] = await Promise.all([
         fetch('/api/holdings', { signal }),
         fetch('/api/mf-holdings', { signal }),
+        // Positions feed only the Today's Returns card, so a failure here must
+        // not take the page down with it.
+        fetch('/api/positions', { signal }).then(r => r.json()).catch(err => {
+          if (err.name === 'AbortError') throw err;
+          return null;
+        }),
       ]);
       const holdingsData = await holdingsRes.json()
       const mfData = await mfRes.json()
+
+      let net = null
+      try { net = netPositions(JSON.parse(positionsData?.content?.[0]?.text)) } catch { net = null }
+      setPositions(net)
 
       if (holdingsData?.content?.[0]?.text) {
         try { 
@@ -547,11 +562,6 @@ function Portfolio() {
 
           {/* Portfolio Summary Stats */}
           {(() => {
-            const todaysReturn = (holdings || []).reduce((sum, h) => {
-              const dayChange = h.day_change !== undefined ? h.day_change : (h.last_price - (h.close_price || h.last_price));
-              return sum + (dayChange * ((Number(h.quantity) || 0) + (Number(h.t1_quantity) || 0)));
-            }, 0);
-            const todaysReturnPct = currentVal ? ((todaysReturn / (currentVal - todaysReturn)) * 100) : 0;
             const split = splitGainsLosses(holdings);
             const inr = (n) => `₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
             const onCost = (n, cost) => (cost ? `${n >= 0 ? '+' : '−'}${Math.abs((n / cost) * 100).toFixed(1)}%` : '—');
@@ -616,16 +626,8 @@ function Portfolio() {
                   ))}
                 </div>
 
-                {/* Today's Returns */}
-                <div className="glass-panel stat-card" style={{ padding: '1.25rem', borderLeft: `3px solid ${todaysReturn >= 0 ? 'var(--success)' : 'var(--danger)'}` }}>
-                  <span className="label" style={{ fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.5px', opacity: 0.7 }}>Today's Returns</span>
-                  <span className={`value ${todaysReturn >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.5rem', fontWeight: '700' }}>
-                    {priv(`${todaysReturn >= 0 ? '+' : ''}₹${todaysReturn.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`)}
-                  </span>
-                  <span className={`label ${todaysReturn >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '0.8rem', marginTop: '0.25rem' }}>
-                    {priv(`(${todaysReturnPct.toFixed(2)}%)`)}
-                  </span>
-                </div>
+                {/* Today's Returns: holdings plus open positions */}
+                <TodaysReturnsCard holdings={holdings} positions={positions} priv={priv} />
               </div>
             );
           })()}

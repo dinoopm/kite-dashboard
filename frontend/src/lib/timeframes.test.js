@@ -1,53 +1,69 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { timeframesSince, yearsSince, DEFAULT_TIMEFRAMES, formatDay, historySpan, historyCaption } from './timeframes.js'
+import { timeframesSince, startsBeforeHistory, yearsSince, DEFAULT_TIMEFRAMES, formatDay, historySpan, historyCaption } from './timeframes.js'
 
 const TODAY = new Date(2026, 11, 1) // 2026-12-01, local
 
+// BANK10ADD, a DSP bank ETF: first candle 2026-03-12, seen on 2026-12-07.
+const DEC7 = new Date(2026, 11, 7)
+const short = (firstDate, today = TODAY) =>
+  timeframesSince(firstDate, today).filter(tf => startsBeforeHistory(tf, firstDate, today))
+
 describe('timeframesSince', () => {
-  // MTARTECH: Kite's first candle is its NSE listing day, 2021-03-15.
-  test('a stock listed in March 2021 gets every year to 5 and MAX, nothing longer', () => {
-    assert.deepEqual(timeframesSince('2021-03-15', TODAY),
-      ['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', '2Y', '3Y', '4Y', '5Y', 'MAX'])
+  test('a nine-month-old ETF still gets YTD and 1Y to 5Y', () => {
+    assert.deepEqual(timeframesSince('2026-03-12', DEC7), [...DEFAULT_TIMEFRAMES, 'MAX'])
   })
 
-  test('a two-year-old listing loses 3Y, 4Y and 5Y instead of repeating since-listing under them', () => {
-    const tfs = timeframesSince('2024-09-20', TODAY)
-    assert.ok(tfs.includes('2Y'))
-    for (const tf of ['3Y', '4Y', '5Y']) assert.ok(!tfs.includes(tf), `${tf} must not be offered`)
-    assert.equal(tfs.at(-1), 'MAX')
+  test('the row is the same for a stock listed last week and one listed in 2021', () => {
+    assert.deepEqual(timeframesSince('2026-11-25', TODAY), [...DEFAULT_TIMEFRAMES, 'MAX'])
+    assert.deepEqual(timeframesSince('2021-03-15', TODAY), [...DEFAULT_TIMEFRAMES, 'MAX'])
   })
 
-  test('offers a year only once the stock has traded for all of it', () => {
-    assert.ok(timeframesSince('2025-12-01', TODAY).includes('1Y'), 'exactly one year')
-    assert.ok(!timeframesSince('2025-12-02', TODAY).includes('1Y'), 'one day short')
-  })
-
-  // Kite starts around 2000-01-03 for old stocks such as RELIANCE.
+  // Kite starts around 2000-01-03 for old stocks such as RELIANCE. The rungs
+  // past 5Y are only for stocks that have them.
   test('a long history gets a ladder: every year to 5, then every 5', () => {
     const years = timeframesSince('2000-01-03', TODAY).filter(tf => /^\d+Y$/.test(tf))
     assert.deepEqual(years, ['1Y', '2Y', '3Y', '4Y', '5Y', '10Y', '15Y', '20Y', '25Y'])
+    assert.ok(timeframesSince('2016-12-01', TODAY).includes('10Y'), 'exactly ten years')
+    assert.ok(!timeframesSince('2016-12-02', TODAY).includes('10Y'), 'one day short')
   })
 
-  test('a listing from this year has no YTD (it would equal MAX) and no full-year window', () => {
-    const tfs = timeframesSince('2026-08-10', TODAY)
-    assert.deepEqual(tfs, ['1D', '1W', '1M', '3M', 'MAX'])
+  test('keeps the fixed row, without MAX, while the first date is unknown', () => {
+    assert.equal(timeframesSince(null, TODAY), DEFAULT_TIMEFRAMES)
+    assert.equal(timeframesSince('15-Mar-2021', TODAY), DEFAULT_TIMEFRAMES)
+    assert.equal(timeframesSince(undefined), DEFAULT_TIMEFRAMES)
+  })
+})
+
+describe('startsBeforeHistory', () => {
+  test('marks every range that begins before the first candle', () => {
+    assert.deepEqual(short('2026-03-12', DEC7), ['YTD', '1Y', '2Y', '3Y', '4Y', '5Y'])
+    assert.deepEqual(short('2024-09-20'), ['3Y', '4Y', '5Y'])
+    assert.deepEqual(short('2021-03-15'), [])
+    assert.deepEqual(short('2000-01-03'), [])
   })
 
-  test('a listing from last week keeps only the intraday and weekly views plus MAX', () => {
-    assert.deepEqual(timeframesSince('2026-11-25', TODAY), ['1D', '1W', 'MAX'])
+  test('a listing from last week: every range but 1D and MAX', () => {
+    assert.deepEqual(short('2026-11-25'), DEFAULT_TIMEFRAMES.filter(tf => tf !== '1D'))
+  })
+
+  test('a range is whole on the day the stock completes it, not before', () => {
+    assert.equal(startsBeforeHistory('1Y', '2025-12-01', TODAY), false, 'exactly one year')
+    assert.equal(startsBeforeHistory('1Y', '2025-12-02', TODAY), true, 'one day short')
+    assert.equal(startsBeforeHistory('1W', '2026-11-24', TODAY), false)
+    assert.equal(startsBeforeHistory('YTD', '2026-01-01', TODAY), false)
+    assert.equal(startsBeforeHistory('YTD', '2026-01-02', TODAY), true)
   })
 
   test('month arithmetic clamps to the end of a short month', () => {
     // 31 Mar − 1 month is 28 Feb 2026 (not 3 Mar), so a 28 Feb listing covers 1M.
-    assert.ok(timeframesSince('2026-02-28', new Date(2026, 2, 31)).includes('1M'))
-    assert.ok(!timeframesSince('2026-03-01', new Date(2026, 2, 31)).includes('1M'))
+    assert.equal(startsBeforeHistory('1M', '2026-02-28', new Date(2026, 2, 31)), false)
+    assert.equal(startsBeforeHistory('1M', '2026-03-01', new Date(2026, 2, 31)), true)
   })
 
-  test('falls back to the old fixed row while the first date is unknown', () => {
-    assert.equal(timeframesSince(null, TODAY), DEFAULT_TIMEFRAMES)
-    assert.equal(timeframesSince('15-Mar-2021', TODAY), DEFAULT_TIMEFRAMES)
-    assert.equal(timeframesSince(undefined), DEFAULT_TIMEFRAMES)
+  test('never marks anything while the first date is unknown', () => {
+    assert.equal(startsBeforeHistory('5Y', null, TODAY), false)
+    assert.equal(startsBeforeHistory('5Y', '15-Mar-2021', TODAY), false)
   })
 })
 
@@ -71,10 +87,10 @@ describe('historySpan', () => {
     assert.equal(historySpan('2026-12-03', DEC4), '1 day')
   })
 
-  test('"1.0 years" appears on exactly the day the 1Y button does', () => {
-    assert.ok(timeframesSince('2025-12-04', DEC4).includes('1Y'))
+  test('"1.0 years" appears on exactly the day 1Y becomes whole', () => {
+    assert.equal(startsBeforeHistory('1Y', '2025-12-04', DEC4), false)
     assert.equal(historySpan('2025-12-04', DEC4), '1.0 years')
-    assert.ok(!timeframesSince('2025-12-05', DEC4).includes('1Y'))
+    assert.equal(startsBeforeHistory('1Y', '2025-12-05', DEC4), true)
     assert.equal(historySpan('2025-12-05', DEC4), '364 days')
   })
 
@@ -100,34 +116,32 @@ describe('formatDay', () => {
 })
 
 describe('historyCaption', () => {
-  test('a stock under a year old says when it listed and that 1Y and longer cannot exist', () => {
-    const options = timeframesSince('2025-12-10', DEC4)
-    assert.deepEqual(options, ['1D', '1W', '1M', '3M', '6M', 'YTD', 'MAX'])
-    const line = historyCaption('2025-12-10', 'MAX', options, DEC4)
-    assert.match(line, /Dec 10, 2025, 359 days ago/)
-    assert.match(line, /1Y and longer are not offered/)
-    assert.equal(historyCaption('2025-12-10', '3M', options, DEC4), line, 'shown on every range, not only MAX')
+  test('a range cut short says so, with the date it really starts', () => {
+    for (const tf of ['YTD', '1Y', '5Y']) {
+      assert.equal(historyCaption('2026-03-12', tf, DEC7),
+        `${tf} is cut short: the first trading day on Kite is Mar 12, 2026, 270 days ago. Everything here covers since then, the same as MAX.`)
+    }
   })
 
-  test('names the first range that is missing', () => {
-    const options = timeframesSince('2023-06-01', DEC4)
-    assert.match(historyCaption('2023-06-01', '1Y', options, DEC4), /4Y and longer are not offered/)
+  test('on a whole range, a short history explains the dashed buttons', () => {
+    const line = historyCaption('2026-03-12', '3M', DEC7)
+    assert.equal(line, 'First trading day on Kite: Mar 12, 2026, 270 days ago. Dashed ranges start before that, so they show the same as MAX.')
+    assert.equal(historyCaption('2026-03-12', 'MAX', DEC7), line)
+    assert.match(historyCaption('2023-06-01', '1Y', DEC4), /^First trading day on Kite: Jun 1, 2023, 3\.5 years ago\. Dashed/)
   })
 
   test('a long history needs no caption except on MAX', () => {
-    const options = timeframesSince('2012-06-01', DEC4)
-    assert.equal(historyCaption('2012-06-01', '5Y', options, DEC4), null)
-    assert.equal(historyCaption('2012-06-01', 'MAX', options, DEC4),
+    assert.equal(historyCaption('2012-06-01', '5Y', DEC4), null)
+    assert.equal(historyCaption('2012-06-01', 'MAX', DEC4),
       'MAX: everything since the first trading day on Kite, Jun 1, 2012 (14.5 years).')
   })
 
   test("a first date at Kite's 2000 floor is called the floor, not the listing day", () => {
-    const options = timeframesSince('2000-01-03', DEC4)
-    assert.match(historyCaption('2000-01-03', 'MAX', options, DEC4), /^MAX starts Jan 3, 2000, where Kite's daily history begins/)
-    assert.equal(historyCaption('2000-01-03', '25Y', options, DEC4), null)
+    assert.match(historyCaption('2000-01-03', 'MAX', DEC4), /^MAX starts Jan 3, 2000, where Kite's daily history begins/)
+    assert.equal(historyCaption('2000-01-03', '25Y', DEC4), null)
   })
 
   test('says nothing while the first date is unknown', () => {
-    assert.equal(historyCaption(null, 'MAX', DEFAULT_TIMEFRAMES, DEC4), null)
+    assert.equal(historyCaption(null, 'MAX', DEC4), null)
   })
 })

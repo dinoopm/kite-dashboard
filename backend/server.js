@@ -1526,8 +1526,8 @@ app.get('/api/index-volume', async (req, res) => {
 });
 
 // First day this instrument has a daily candle on Kite: its listing day, or
-// ~2000-01-03 for older stocks. The instrument page offers only the
-// timeframes a stock has fully traded through, plus MAX.
+// ~2000-01-03 for older stocks. The instrument page marks the timeframes that
+// start before it, and offers 10Y+ only as far back as it goes.
 app.get('/api/first-candle/:token', async (req, res) => {
   if (!mcpClient) return res.status(500).json({ error: "MCP not connected" });
   const { token } = req.params;
