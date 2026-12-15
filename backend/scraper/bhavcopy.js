@@ -30,7 +30,8 @@
 // scheduled run should fetch is what came after the last thing it stored, and
 // dataHealth names any hole behind that.
 //
-// Importable without side effects: axios, the .env and Supabase load in run().
+// Importable without side effects: axios, the .env and Supabase load in run()
+// (or, for the gateway's catch-up, in catchUpTable with its own client).
 const path = require('path');
 const { istNow } = require('./sessionClock');
 const { datesToFetch, syncDates } = require('./archiveCatchUp');
@@ -253,18 +254,29 @@ const upsertInto = (supabase) => async (rows) => {
     throw new Error(`nse_bhavcopy upsert: ${error.message}${hint}`);
 };
 
+/**
+ * The default catch-up against a given Supabase client: what the workflow step
+ * runs, and what the gateway runs when that workflow is late (dailyJobs.js,
+ * archiveSyncDue). Resolves to the walk's result; never throws for NSE's
+ * answers — the caller decides what a stopped walk means.
+ */
+async function catchUpTable(supabase, { now = new Date(), log = console.log } = {}) {
+    return catchUp({
+        newest: await readNewestSession(supabase), now, log,
+        fetchCsv: nseFetcher(require('axios'), log),
+        upsert: upsertInto(supabase),
+    });
+}
+
 async function run(arg = process.argv[2]) {
     const args = parseArgs(arg);
     if (args.error) throw new Error(args.error);
 
-    const axios = require('axios');
     const { createClient } = require('@supabase/supabase-js');
     const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
-    const fetchCsv = nseFetcher(axios);
-    const upsert = upsertInto(supabase);
 
     if (args.mode === 'catchup') {
-        const r = await catchUp({ newest: await readNewestSession(supabase), fetchCsv, upsert });
+        const r = await catchUpTable(supabase);
         if (r.error) {
             // Red: the table did not advance as far as it could have, and the
             // next run resumes from the newest session that did land.
@@ -273,6 +285,9 @@ async function run(arg = process.argv[2]) {
         console.log(`[${LABEL}] Done. Stored ${r.stored.length ? r.stored.join(', ') : 'nothing new'}.`);
         return;
     }
+
+    const fetchCsv = nseFetcher(require('axios'));
+    const upsert = upsertInto(supabase);
 
     if (args.mode === 'dates') {
         const r = await syncEach(args.dates, { fetchCsv, upsert });
@@ -292,5 +307,5 @@ if (require.main === module) {
 }
 
 module.exports = {
-    parseArgs, backfillDates, parseBhavcopyCsv, archiveUrl, catchUp, syncEach, run,
+    parseArgs, backfillDates, parseBhavcopyCsv, archiveUrl, catchUp, catchUpTable, syncEach, run,
 };

@@ -97,9 +97,11 @@ jobs:
       # has landed — here, so it no longer depends on the laptop being awake.
       # On 2026-11-20 the laptop slept all day, the 19 Nov snapshot was never
       # written, and it could not be afterwards: a snapshot taken once the next
-      # session has traded is not evidence recorded before the outcome. The
-      # gateway's own job still runs and finds the day done (completion is
-      # decided by the table), so it only acts if this step did not.
+      # session has traded is not evidence recorded before the outcome.
+      # Completion is decided by the table, so this and the gateway's job never
+      # both write a day. GitHub now often starts this run after the next
+      # session has opened, when this step must refuse; the gateway fetches
+      # bhavcopy itself for that reason (runArchiveSync in dailyJobs.js).
       - name: Snapshot Indian quant picks
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:

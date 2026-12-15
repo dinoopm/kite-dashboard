@@ -25,7 +25,8 @@ const { datesToFetch, syncDates: walkDates, MAX_FILES_PER_RUN } = require('./arc
 // many per run, how far apart and when to stop is the forward walk in
 // archiveCatchUp.js, shared with bhavcopy.js.
 //
-// Importable without side effects: axios, the .env and Supabase load in run().
+// Importable without side effects: axios, the .env and Supabase load in run()
+// (or, for the gateway's catch-up, in catchUpTable with its own client).
 
 const PROBE_SYMBOL = 'RELIANCE';   // in every file; same probe dataHealth uses
 
@@ -147,48 +148,81 @@ function parseFiftyTwoWeekCsv(text, dbDate) {
 // callers and tests keep working.
 const syncDates = (dates, opts) => walkDates(dates, { label: '52W Scraper', ...opts });
 
-async function run() {
-    const axios = require('axios');
-    const { createClient } = require('@supabase/supabase-js');
-    const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+/**
+ * The default run: every weekday file after `newest` up to today in IST, oldest
+ * first, through the shared walk. `fetchCsv(date)` and `store(date, text)` are
+ * injected so the path is tested without NSE or Supabase.
+ */
+async function catchUp({ newest, now = new Date(), fetchCsv, store, sleep, log = console.log, max }) {
+    const dates = datesToFetch(newest, now, max);
+    log(`[52W Scraper] Newest stored file ${newest || 'none'}; asking for ${dates.length ? dates.join(', ') : 'nothing (up to date)'}.`);
+    const r = await syncDates(dates, { fetchCsv, store, sleep, log });
+    return { newest, dates, ...r };
+}
 
-    const { data: newestRow, error: newestErr } = await supabase
-        .from('nse_52_week_high_low').select('trade_date')
-        .eq('symbol', PROBE_SYMBOL).order('trade_date', { ascending: false }).limit(1);
-    if (newestErr) throw new Error(`reading the newest stored file: ${newestErr.message}`);
-    const newest = newestRow && newestRow[0] ? String(newestRow[0].trade_date).slice(0, 10) : null;
-    const dates = datesToFetch(newest);
-    console.log(`[52W Scraper] Newest stored file ${newest || 'none'}; asking for ${dates.length ? dates.join(', ') : 'nothing (up to date)'}.`);
-    if (!dates.length) return;
-
+/**
+ * fetchCsv for the real archive. The homepage handshake happens on the first
+ * request, so a run with nothing to fetch never touches NSE.
+ */
+function nseFetcher(axios, log = console.log) {
     const session = axios.create({ headers, withCredentials: true });
-    let cookies = '';
-    try {
-        const handshakeRes = await session.get('https://www.nseindia.com', { timeout: 10000 });
-        cookies = handshakeRes.headers['set-cookie'] ? handshakeRes.headers['set-cookie'].join('; ') : '';
-    } catch (e) {
-        console.log(`[52W Scraper] Handshake failed, proceeding anyway...`);
-    }
-    await new Promise(r => setTimeout(r, 1000));
-
-    const fetchCsv = async (date) => {
+    let cookies = null;
+    return async (date) => {
+        if (cookies === null) {
+            cookies = '';
+            try {
+                const handshakeRes = await session.get('https://www.nseindia.com', { timeout: 10000 });
+                cookies = handshakeRes.headers['set-cookie'] ? handshakeRes.headers['set-cookie'].join('; ') : '';
+            } catch (e) {
+                log(`[52W Scraper] Handshake failed, proceeding anyway...`);
+            }
+            await new Promise(r => setTimeout(r, 1000));
+        }
         const url = `https://archives.nseindia.com/content/CM_52_wk_High_low_${ddmmyyyy(date)}.csv`;
-        console.log(`[52W Scraper] Fetching CSV: ${url}`);
+        log(`[52W Scraper] Fetching CSV: ${url}`);
         const res = await session.get(url, { headers: { ...headers, 'Cookie': cookies }, responseType: 'text', timeout: 15000 });
         return res.data;
     };
-    const store = async (date, text) => {
-        const rows = parseFiftyTwoWeekCsv(text, date);
-        for (let i = 0; i < rows.length; i += 500) {
-            const { error } = await supabase
-                .from('nse_52_week_high_low')
-                .upsert(rows.slice(i, i + 500), { onConflict: 'trade_date,symbol,series' });
-            if (error) throw new Error(`Supabase upsert at batch ${i}: ${error.message}`);
-        }
-        return rows.length;
-    };
+}
 
-    const r = await syncDates(dates, { fetchCsv, store });
+async function readNewestFile(supabase) {
+    const { data, error } = await supabase
+        .from('nse_52_week_high_low').select('trade_date')
+        .eq('symbol', PROBE_SYMBOL).order('trade_date', { ascending: false }).limit(1);
+    if (error) throw new Error(`reading the newest stored file: ${error.message}`);
+    return data && data[0] ? String(data[0].trade_date).slice(0, 10) : null;
+}
+
+const storeInto = (supabase) => async (date, text) => {
+    const rows = parseFiftyTwoWeekCsv(text, date);
+    for (let i = 0; i < rows.length; i += 500) {
+        const { error } = await supabase
+            .from('nse_52_week_high_low')
+            .upsert(rows.slice(i, i + 500), { onConflict: 'trade_date,symbol,series' });
+        if (error) throw new Error(`Supabase upsert at batch ${i}: ${error.message}`);
+    }
+    return rows.length;
+};
+
+/**
+ * The whole catch-up against a given Supabase client: what the workflow step
+ * runs, and what the gateway runs when that workflow is late (dailyJobs.js,
+ * archiveSyncDue). Resolves to the walk's result; never throws for NSE's
+ * answers — the caller decides what a stopped walk means.
+ */
+async function catchUpTable(supabase, { now = new Date(), log = console.log } = {}) {
+    return catchUp({
+        newest: await readNewestFile(supabase), now, log,
+        fetchCsv: nseFetcher(require('axios'), log),
+        store: storeInto(supabase),
+    });
+}
+
+async function run() {
+    const { createClient } = require('@supabase/supabase-js');
+    const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+
+    const r = await catchUpTable(supabase);
     if (r.error) {
         // Red: the table did not advance as far as it could have. The old
         // scraper logged a 403 and exited 0, which is how a throttled day
@@ -203,4 +237,4 @@ if (require.main === module) {
     run().catch((e) => { console.error(`❌ [52W Scraper] ${e.message}`); process.exit(1); });
 }
 
-module.exports = { datesToFetch, syncDates, parseFiftyTwoWeekCsv, ddmmyyyy, MAX_FILES_PER_RUN };
+module.exports = { datesToFetch, syncDates, catchUp, catchUpTable, parseFiftyTwoWeekCsv, ddmmyyyy, MAX_FILES_PER_RUN };
