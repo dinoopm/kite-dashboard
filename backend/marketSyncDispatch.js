@@ -27,8 +27,10 @@ const WORKFLOW_FILE = 'fii_dii_sync.yml';   // name: Market Data Sync
 const REF = 'main';
 const JOB_NAME = 'market-data-sync-dispatch';
 const VAULT_SECRET = 'github_market_sync_dispatch';
-// 13:30 and 14:30 UTC are 19:00 and 20:00 IST, Monday to Friday: the
-// workflow's own two cron slots, the second one for a bhavcopy published late.
+// 13:30 and 14:30 UTC are 19:00 and 20:00 IST, Monday to Friday: the slots the
+// workflow's own cron had, the second one for a bhavcopy published late. The
+// workflow has no `schedule:` of its own any more (removed 2026-12-15, once the
+// first evening of dispatched runs started on the minute).
 // pg_cron on Supabase runs in UTC, and IST has no daylight saving.
 const SLOTS_UTC = [[13, 30], [14, 30]];
 const SCHEDULE = '30 13,14 * * 1-5';

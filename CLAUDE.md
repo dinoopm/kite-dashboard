@@ -124,7 +124,7 @@ using *today's* surveillance list and revised feeds, so it flatters. Where it an
   reconstructed after the fact is not the same evidence.
 - GitHub's own `schedule:` for the Market Data Sync workflow drifted to 11–21 h
   late by December 2026, often past the next session's open, when the snapshot
-  and live-analysis steps must refuse. Supabase pg_cron starts it instead
+  and live-analysis steps must refuse. It was removed; Supabase pg_cron starts it
   (`migrate_market_sync_dispatch.js`; the gateway's `dispatch` job reads
   pg_cron's run log, so an expired token goes red that evening). The gateway
   also fetches bhavcopy and the 52-week file itself (`runArchiveSync` in

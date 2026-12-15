@@ -91,13 +91,12 @@ describe('the SQL and the workflow agree', () => {
     assert.ok(SQL.includes(`name = '${D.VAULT_SECRET}'`));
     assert.ok(SQL.includes(`{"ref":"${D.REF}"}`));
   });
-  // While the workflow keeps GitHub's own schedule as well, the two must name
-  // the same slots. Once dispatched runs are proven and that schedule (now a
-  // run 11-21 h late that goes red inside the next session) is removed, there
-  // is nothing left to compare.
-  test('the dispatch slots are the workflow\'s own cron slots, while it has any', () => {
-    const m = workflow.match(/cron:\s*'([^']+)'/);
-    if (m) assert.equal(m[1], D.SCHEDULE);
+  // GitHub's own schedule was removed on 2026-12-15. Put back "as a fallback",
+  // it adds a run 11-21 h late that lands inside the next session, refuses,
+  // and sends a failure email over data the dispatched runs already stored.
+  test('the workflow has no schedule of its own; pg_cron starts it', () => {
+    assert.doesNotMatch(workflow, /^\s*schedule:/m);
+    assert.doesNotMatch(workflow, /^\s*-\s*cron:/m);
   });
   // Anyone with the anon key can call what PostgREST serves.
   test('the dispatcher is not in an API-served schema, and the status function is service_role only', () => {
