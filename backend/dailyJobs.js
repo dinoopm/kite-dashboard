@@ -465,7 +465,7 @@ function jobSummary(v) {
   if (!v || typeof v !== 'object') return null;
   if (v.skipped) return `skipped: ${v.skipped}`;
   const bits = [];
-  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred']) {
+  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred', 'lastDispatch']) {
     if (v[k] != null) bits.push(`${k} ${v[k]}`);
   }
   return bits.join(', ') || 'ran';
@@ -503,7 +503,7 @@ async function runDailyJobs({ force = false, privateOnly = false } = {}) {
 }
 
 async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
-  const out = { ranAt: new Date().toISOString(), fiiDii: null, archives: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
+  const out = { ranAt: new Date().toISOString(), fiiDii: null, archives: null, dispatch: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
 
   // Trades first, and on EVERY tick rather than once a day. Kite exposes only
   // the CURRENT day's fills, so a day this does not run is a day whose trades
@@ -543,6 +543,17 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   } catch (err) {
     out.archives = { error: err.message };
     console.warn('[daily] NSE archive catch-up failed (will retry next tick):', err.message);
+  }
+
+  // Is Supabase's pg_cron still starting the Market Data Sync workflow? One
+  // rpc; a failure here is the token or the job, not the market data, and it
+  // goes red so the next evening is not lost the way 8-14 Dec were. See
+  // marketSyncDispatch.js.
+  try {
+    out.dispatch = await require('./marketSyncDispatch').checkDispatch({ supabase });
+  } catch (err) {
+    out.dispatch = { error: err.message };
+    console.warn('[daily] Market Data Sync dispatch check:', err.message);
   }
 
   try {
