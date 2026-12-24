@@ -162,9 +162,36 @@ test('fetchWorkflows keeps the latest completed run per workflow and reads faile
     const key = url.replace('https://api.github.com/repos/o/r', '');
     return { ok: true, json: async () => pages[key] };
   };
+  pages['/actions/runs?per_page=40&event=workflow_dispatch&branch=main'] = { workflow_runs: [] };
   const r = await fetchWorkflows('o/r', { fetchImpl });
   assert.deepEqual(r.runs.map(w => [w.name, w.conclusion, w.failedSteps]), [['Macro Data Sync', 'success', []], ['Market Data Sync', 'failure', ['Run FII/DII Scraper']]]);
   assert.equal((await fetchWorkflows(null)).error, 'no GitHub remote configured');
+});
+
+// Market Data Sync has had no schedule of its own since 15 Dec 2026: pg_cron
+// dispatches it. Reading scheduled runs only froze its row on that morning's
+// failure, red for ten days over seventeen good runs, and would have hidden a
+// real failure just as well.
+describe('workflows started by workflow_dispatch', () => {
+  const run = (id, conclusion, created_at) => ({ id, name: 'Market Data Sync', path: 'm.yml', status: 'completed', conclusion, created_at });
+  const latest = async (scheduled, dispatched) => {
+    const fetchImpl = async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/jobs')) return { ok: true, json: async () => ({ jobs: [] }) };
+      return { ok: true, json: async () => ({ workflow_runs: u.searchParams.get('event') === 'schedule' ? scheduled : dispatched }) };
+    };
+    return (await fetchWorkflows('o/r', { fetchImpl })).runs.map(w => [w.name, w.conclusion]);
+  };
+  const early = '2026-12-15T10:56:09Z', late = '2026-12-24T14:30:01Z';
+  test('a newer dispatched success clears an old scheduled failure', async () => {
+    assert.deepEqual(await latest([run(1, 'failure', early)], [run(2, 'success', late)]), [['Market Data Sync', 'success']]);
+  });
+  test('a newer dispatched failure is reported over an old scheduled success', async () => {
+    assert.deepEqual(await latest([run(1, 'success', early)], [run(2, 'failure', late)]), [['Market Data Sync', 'failure']]);
+  });
+  test('an older dispatched run does not replace a newer scheduled one', async () => {
+    assert.deepEqual(await latest([run(2, 'failure', late)], [run(1, 'success', early)]), [['Market Data Sync', 'failure']]);
+  });
 });
 
 describe('backup checks', () => {

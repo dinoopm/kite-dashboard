@@ -316,9 +316,16 @@ function repoSlug() {
 }
 
 /**
- * The latest run of each scheduled workflow. Public repository, so the
- * unauthenticated API works; it allows 60 requests an hour, hence the cache in
- * the route. Failed step names come from the jobs endpoint, only for failures.
+ * The latest run of each workflow, however it was started: GitHub's
+ * own schedule, or a workflow_dispatch on main, which is how Supabase pg_cron
+ * starts Market Data Sync (marketSyncDispatch.js) and also what a manual re-run
+ * after a failure looks like. A dispatch on another branch is someone testing
+ * and says nothing about the live job. Asked for as two lists so push and
+ * dependabot runs cannot crowd out a weekly workflow.
+ *
+ * Public repository, so the unauthenticated API works; it allows 60 requests an
+ * hour, hence the cache in the route. Failed step names come from the jobs
+ * endpoint, only for failures.
  */
 async function fetchWorkflows(slug, { fetchImpl = fetch } = {}) {
   if (!slug) return { error: 'no GitHub remote configured' };
@@ -328,7 +335,11 @@ async function fetchWorkflows(slug, { fetchImpl = fetch } = {}) {
     return r.json();
   };
   try {
-    const { workflow_runs: runs = [] } = await get('/actions/runs?per_page=40&event=schedule');
+    const lists = await Promise.all([
+      get('/actions/runs?per_page=40&event=schedule'),
+      get('/actions/runs?per_page=40&event=workflow_dispatch&branch=main'),
+    ]);
+    const runs = lists.flatMap(l => l.workflow_runs || []).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
     const latest = new Map();
     for (const r of runs) if (!latest.has(r.path) && r.status === 'completed') latest.set(r.path, r);
     const out = [];
