@@ -57,11 +57,17 @@ export function barOpacity(ratio) {
   return Math.min(1, 0.4 + (0.6 * (ratio - 1)) / (THRUST_MULT - 1))
 }
 
-// The regular session close per market. Daily bars for today exist before it,
-// and their volume is still accumulating.
+// When each market's daily volume stops growing. Daily bars for today exist
+// before it, and their volume is still accumulating.
+//
+// India is 15:40, not 15:30. From 7 Dec 2026 NSE's closing auction runs 15:30
+// to 15:40 for the stocks it covers, and auction volume lands in the day's
+// bar. At 15:30 the bar would read as final with ten minutes of volume still
+// to come. Stocks outside the auction stop at 15:30 and just read as partial
+// for ten extra minutes, which states nothing false.
 const SESSION = {
   US: { tz: 'America/New_York', closeMinutes: 16 * 60 },
-  IN: { tz: 'Asia/Kolkata', closeMinutes: 15 * 60 + 30 },
+  IN: { tz: 'Asia/Kolkata', closeMinutes: 15 * 60 + 40 },
 }
 
 function partsIn(tz, date) {

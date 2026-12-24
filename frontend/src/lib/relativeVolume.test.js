@@ -101,6 +101,13 @@ describe('sessionInProgress', () => {
 
   test('uses the Indian session for an Indian bar', () => {
     assert.equal(sessionInProgress('2026-11-04T00:00:00+05:30', new Date('2026-11-04T06:00:00Z'), 'IN'), true, '11:30 IST')
-    assert.equal(sessionInProgress('2026-11-04T00:00:00+05:30', new Date('2026-11-04T10:30:00Z'), 'IN'), false, '16:00 IST, after the 15:30 close')
+    assert.equal(sessionInProgress('2026-11-04T00:00:00+05:30', new Date('2026-11-04T10:30:00Z'), 'IN'), false, '16:00 IST, after the close')
+  })
+
+  // From 7 Dec 2026 NSE's closing auction runs 15:30–15:40, and its volume
+  // lands in the day's bar. Before then the bar is not final.
+  test('treats the Indian bar as counting until the closing auction ends at 15:40', () => {
+    assert.equal(sessionInProgress('2026-12-09T00:00:00+05:30', new Date('2026-12-09T10:05:00Z'), 'IN'), true, '15:35 IST, auction running')
+    assert.equal(sessionInProgress('2026-12-09T00:00:00+05:30', new Date('2026-12-09T10:10:00Z'), 'IN'), false, '15:40 IST, auction over')
   })
 })

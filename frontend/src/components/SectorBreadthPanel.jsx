@@ -4,6 +4,8 @@
 // detailed above/below name lists. Pure presentation: no fetching, no state.
 import { Link } from 'react-router-dom';
 import { STRONG_MIN, MIXED_MIN } from '../lib/sectorBreadth';
+import { FRESH_SESSIONS } from '../lib/smaCross';
+import { fmtDate } from '../lib/formatDate';
 
 const GREEN = '#10b981', AMBER = '#eab308', RED = '#ef4444';
 
@@ -15,8 +17,8 @@ const TIPS = {
   ad: 'How many of the sector’s stocks are up today vs down. Broad green = the whole sector is moving, not just a few names.',
   nhl: 'Stocks closing at a new multi-month high vs those below their 1-month high. More new highs = leadership broadening.',
   rsi: 'Distribution of 14-day RSI. Many overbought (≥70) = stretched/late; many oversold (≤30) = washed out.',
-  sma50: 'Share of the sector trading above its own 50-day average — the intermediate trend. Stocks with under 50 sessions of history are left out.',
-  sma200: 'Share trading above its 200-day average — the big-picture trend/regime.',
+  sma50: 'Share of the sector trading above its own 50-day average — the intermediate trend. Stocks with under 50 sessions of history are left out. The cards below date each stock\'s move to its side, newest first.',
+  sma200: 'Share trading above its 200-day average — the big-picture trend/regime. The cards below date each stock\'s move to its side, newest first.',
 };
 
 // One dimension tile: headline value (zone-colored) + a sub-line of raw counts.
@@ -37,22 +39,64 @@ function Tile({ label, value, valueColor, sub, tip }) {
   );
 }
 
-// One stock in an above/below list: a link to its page when the market config
-// can build one and the stock has a token, plain text otherwise.
-function StockName({ stock, color, instrumentHref }) {
-  const style = { display: 'block', fontSize: '0.72rem', color, padding: '0.15rem 0', borderBottom: '1px solid rgba(255,255,255,0.04)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textDecoration: 'none' };
-  if (!instrumentHref || !stock.token) return <div style={style}>{stock.name}</div>;
+const sessionsText = (n) => (n === 0 ? 'latest close' : `${n} session${n === 1 ? '' : 's'}`);
+
+// When a stock moved to the side of the average it is listed under: the day
+// of its first close there and the sessions since (lib/smaCross.js). A live
+// price across the line with no close there yet says "crossing now", undated;
+// a side held for all the history on file says "before" its first measurable day.
+function CrossWhen({ cross, period }) {
+  if (!cross) return null;
+  const dim = 'var(--text-secondary)';
+  const avg = `${period}-day average`;
+  const word = cross.side;
+  const open = cross.openBar ? ` Today's session (${fmtDate(cross.openBar)}) is still trading, so its bar is not counted yet.` : '';
+  const style = { flex: 'none', fontSize: '0.66rem', whiteSpace: 'nowrap' };
+  if (cross.pending) {
+    const since = cross.crossDate ? `, as every close has been since ${fmtDate(cross.crossDate)}` : '';
+    return (
+      <span style={{ ...style, color: '#f5c344' }}
+        title={`The latest price is ${word} its ${avg}, but the last finished close (${fmtDate(cross.asOf)}) was ${cross.closeSide}${since}. It becomes a cross only if a session closes ${word}.${open}`}>
+        crossing now
+      </span>
+    );
+  }
+  if (cross.sessionsAgo == null) {
+    return (
+      <span style={{ ...style, color: dim }}
+        title={`Every close with a ${avg} on file has been ${word} it: ${cross.atLeast + 1} sessions since ${fmtDate(cross.measuredSince)}. The move is older than the data.${open}`}>
+        before {fmtDate(cross.measuredSince)}
+      </span>
+    );
+  }
   return (
-    <Link to={instrumentHref(stock)} title={`Open ${stock.symbol || stock.name}`} style={style}
-      onMouseOver={e => { e.currentTarget.style.textDecoration = 'underline'; }}
-      onMouseOut={e => { e.currentTarget.style.textDecoration = 'none'; }}>
-      {stock.name}
-    </Link>
+    <span style={{ ...style, color: cross.fresh ? 'var(--text-primary)' : dim, fontWeight: cross.fresh ? 600 : 400 }}
+      title={`First close ${word} its ${avg}: ${fmtDate(cross.crossDate)}. ${cross.sessionsAgo} trading session${cross.sessionsAgo === 1 ? '' : 's'} since, counted on the days this sector's stocks traded, not calendar days. Bold = within the last ${FRESH_SESSIONS} sessions. Last finished close ${fmtDate(cross.asOf)}.${open}`}>
+      {fmtDate(cross.crossDate)}<span style={{ color: dim, fontWeight: 400 }}> · {sessionsText(cross.sessionsAgo)}</span>
+    </span>
   );
 }
 
+// One stock in an above/below list: a link to its page when the market config
+// can build one and the stock has a token, plain text otherwise, and when it
+// moved to this side.
+function StockName({ stock, color, instrumentHref, period }) {
+  const rowStyle = { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '0.5rem', padding: '0.15rem 0', borderBottom: '1px solid rgba(255,255,255,0.04)' };
+  const style = { fontSize: '0.72rem', color, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textDecoration: 'none', minWidth: 0 };
+  const name = !instrumentHref || !stock.token
+    ? <span style={style}>{stock.name}</span>
+    : (
+      <Link to={instrumentHref(stock)} title={`Open ${stock.symbol || stock.name}`} style={style}
+        onMouseOver={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+        onMouseOut={e => { e.currentTarget.style.textDecoration = 'none'; }}>
+        {stock.name}
+      </Link>
+    );
+  return <div style={rowStyle}>{name}<CrossWhen cross={stock.cross} period={period} /></div>;
+}
+
 // SMA above/below detail card (moved here from the sector pages so both share it).
-function MaBreadthCard({ title, subtitle, pct, above, below, instrumentHref }) {
+function MaBreadthCard({ title, subtitle, period, pct, above, below, instrumentHref }) {
   const color = zone(pct);
   const bg = pct >= 60 ? '#10b98118' : pct >= 40 ? '#eab30818' : '#ef444418';
   return (
@@ -74,13 +118,13 @@ function MaBreadthCard({ title, subtitle, pct, above, below, instrumentHref }) {
           <div style={{ fontSize: '0.65rem', fontWeight: 700, color: GREEN, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem' }}>
             Above ({above.length})
           </div>
-          {above.map(s => <StockName key={s.token || s.name} stock={s} color="var(--text-primary)" instrumentHref={instrumentHref} />)}
+          {above.map(s => <StockName key={s.token || s.name} stock={s} color="var(--text-primary)" instrumentHref={instrumentHref} period={period} />)}
         </div>
         <div>
           <div style={{ fontSize: '0.65rem', fontWeight: 700, color: RED, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.4rem' }}>
             Below ({below.length})
           </div>
-          {below.map(s => <StockName key={s.token || s.name} stock={s} color="var(--text-secondary)" instrumentHref={instrumentHref} />)}
+          {below.map(s => <StockName key={s.token || s.name} stock={s} color="var(--text-secondary)" instrumentHref={instrumentHref} period={period} />)}
         </div>
       </div>
     </div>
@@ -176,14 +220,14 @@ export default function SectorBreadthPanel({ breadth, loading = true, emptyMessa
           {/* SMA above/below detail cards */}
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
             <MaBreadthCard
-              title="SMA-50" subtitle="Intermediate trend"
+              title="SMA-50" subtitle="Intermediate trend · newest move first" period={50}
               pct={breadth.sma.pct50}
               above={breadth.sma.above50stocks}
               below={breadth.sma.below50stocks}
               instrumentHref={instrumentHref}
             />
             <MaBreadthCard
-              title="SMA-200" subtitle="Long-term trend"
+              title="SMA-200" subtitle="Long-term trend · newest move first" period={200}
               pct={breadth.sma.pct200}
               above={breadth.sma.above200stocks}
               below={breadth.sma.below200stocks}

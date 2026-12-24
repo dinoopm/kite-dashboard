@@ -64,3 +64,7 @@ backend/data/universe-baseline/
 # Cache of NSE's public daily index-close files (see indexVolume.js); rebuilt
 # from the archive on demand, so never backed up or committed.
 backend/data/nse-index-eod/
+
+# First trading day per instrument token, looked up once from Kite (see
+# backend/firstCandle.js); re-derivable, so never committed or backed up.
+backend/data/first-candle/

@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { readAll, readOne } = require('./healthLog');
+const { HOLDINGS_SOURCES } = require('./etfHoldings');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const HOUR = 3600 * 1000;
@@ -99,6 +100,64 @@ function scorecardCheck(name, label, rec, now) {
   return { ...base, state: 'ok', summary: `${rec.lastDetail ? `${rec.lastDetail} — ` : ''}built ${ago(rec.lastOkAt, now)}` };
 }
 
+// ETF holdings sources (etfHoldings.js records each fetch per source, per fund).
+//
+// The thing to tell apart is one fund's fetch blipping from a source that
+// returns nothing for every fund it is asked for — on 9 Dec StockAnalysis
+// changed its page and eleven drilldowns broke at once, silently. So:
+//   fail  two or more different funds came back empty since the source last
+//         returned holdings for anything. A parser that reads nothing fails
+//         on every fund, and a retry cannot fix it.
+//   warn  one fund did — that may be the fund (a renamed ticker, a 404) or one
+//         dropped connection, and the source still works for the rest — or a
+//         fund's latest fetch failed within two days even though the source
+//         has answered for others since.
+// "Since" allows HOLDINGS_GRACE_MS: when several funds are fetched at once the
+// successes finish first and timeouts last, twelve seconds later, and those
+// are blips inside a burst that worked, not the source failing after it.
+//
+// Staleness. Holdings are fetched lazily — a drilldown, a screener scan of an
+// industry universe — and each process caches a fund for 24 hours, so this
+// knows only what someone last opened. A source can break and read ok here
+// until the next uncached fetch; the first two after a break turn it red.
+// Nothing is lost in that gap, because no job records holdings: they matter
+// only when shown, and showing them is what tests them. In the other direction
+// age never clears a failure — only a successful fetch does — so a fix reads
+// red until one of the source's funds is opened again, which the action says.
+// That is why there is no daily probe: it would add outbound requests from
+// the gateway every day to shorten a gap in which nothing is at stake.
+const HOLDINGS_GRACE_MS = 2 * 60 * 1000;
+const HOLDINGS_FUND_WARN_HOURS = 48;
+
+function holdingsSourceCheck(key, label, rec, now) {
+  const base = { id: `holdings-${key}`, group: 'ETF holdings sources', label };
+  const funds = Object.entries(rec?.funds || {});
+  if (!funds.length) return { ...base, state: 'unknown', summary: 'No fund fetched from it since this check was added. Opening a US sector drilldown it serves fetches one.' };
+  const t = (iso) => Date.parse(iso);
+  const okAt = rec.lastOkAt ? t(rec.lastOkAt) : -Infinity;
+  const failed = funds.filter(([, f]) => !f.ok).sort((a, b) => t(b[1].at) - t(a[1].at)); // newest first
+  const broken = failed.filter(([, f]) => t(f.at) > okAt + HOLDINGS_GRACE_MS);
+  const lastOk = rec.lastOkAt ? `it last returned holdings ${ago(rec.lastOkAt, now)} (${rec.lastOkFund})` : 'it has not returned holdings for any fund since this check was added';
+  const latest = ([sym, f]) => `${sym}, ${ago(f.at, now)}: ${f.error}`;
+
+  if (broken.length >= 2) {
+    return { ...base, state: 'fail', since: broken.at(-1)[1].at,
+      summary: `No holdings for ${broken.length} funds (${broken.map(([s]) => s).join(', ')}), and ${lastOk}. Latest — ${latest(broken[0])}`,
+      action: 'These funds show an error, or ten curated names in place of their real membership, in the sector drilldown and the screener. The error says whether the site stopped answering or its page changed shape; a changed page needs the parser in backend/etfHoldings.js. After a fix, opening one of these funds re-tests the source and clears this.' };
+  }
+  // The one broken fund warns however old it is (it is the latest thing known
+  // about the source); a failure the source has answered past warns for two days.
+  const warnFunds = failed.filter(e => broken.includes(e) || now - t(e[1].at) <= HOLDINGS_FUND_WARN_HOURS * HOUR);
+  if (warnFunds.length) {
+    const tail = broken.length
+      ? (rec.lastOkAt ? ` One fund is not the source: ${lastOk}. A second fund failing before it answers again is an alarm.` : ' Only one fund tried so far; a second fund failing is an alarm.')
+      : ' The source has answered for other funds since, so it is this fund, not the source.';
+    return { ...base, state: 'warn', summary: `${warnFunds.map(latest).join('; ')}.${tail}`, since: warnFunds[0][1].at };
+  }
+  const okCount = funds.filter(([, f]) => f.ok).length;
+  return { ...base, state: 'ok', summary: `${okCount} of ${funds.length} fund(s) read on their latest fetch; ${lastOk}.` };
+}
+
 /**
  * Pure. `inputs` is what gather() collected; `now` a millisecond timestamp.
  * Returns { checks, counts, ok, generatedAt }.
@@ -121,6 +180,7 @@ function evaluate(inputs, now = Date.now()) {
 
   for (const [key, spec] of Object.entries(JOBS)) checks.push(jobCheck(key, spec, outcomes[`job-${key}`], tick, now, scheduled?.tickMs));
   for (const [name, label] of Object.entries(SCORECARDS)) checks.push(scorecardCheck(name, label, outcomes[name], now));
+  for (const [key, label] of Object.entries(HOLDINGS_SOURCES)) checks.push(holdingsSourceCheck(key, `ETF holdings: ${label}`, outcomes[`holdings-${key}`], now));
 
   // ── Data feeds (dataHealth.js) ──────────────────────────────────────────
   if (feeds?.error) {

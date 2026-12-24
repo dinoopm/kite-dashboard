@@ -17,6 +17,10 @@ import RedFlagsPanel from '../components/RedFlagsPanel'
 import VolatilityPanel from '../components/VolatilityPanel'
 import InstitutionalPanel from '../components/InstitutionalPanel'
 import EventBadge from '../components/EventBadge'
+import { BandStrip, MacdHistogram, MacdZeroStrip, IndicatorGroupCard } from '../components/IndicatorGraphics'
+import { explainMacd, explainBollinger } from '../lib/indicatorExplain'
+import { fmtDate } from '../lib/formatDate'
+import { timeframesSince, startsBeforeHistory, historySpan, historyCaption, formatDay } from '../lib/timeframes'
 import NewsPanel from '../components/NewsPanel'
 import IndexComparisonControls from '../components/IndexComparisonControls'
 import useIndexComparison from '../hooks/useIndexComparison'
@@ -574,8 +578,22 @@ function Instrument() {
   const [tradePlanStock, setTradePlanStock] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [timeframe, setTimeframe] = useState('1M')
-  const indexComparison = useIndexComparison(data, timeframe, token)
+  // First trading day (Kite's first daily candle), keyed by token so an answer
+  // for the previous stock is simply ignored, with no reset effect. It decides
+  // how far past 5Y the timeframe buttons go and which are marked as cut short.
+  const [firstCandle, setFirstCandle] = useState({ token: null, date: null })
+  const firstDate = firstCandle.token === token ? firstCandle.date : null
+  const tfOptions = useMemo(() => timeframesSince(firstDate), [firstDate])
+  const [timeframeChoice, setTimeframe] = useState('1M')
+  // A choice carried over from another stock that has no button here (20Y on a
+  // 2012 listing) becomes MAX. Until the first date is known, the choice stands.
+  const timeframe = !firstDate || tfOptions.includes(timeframeChoice) ? timeframeChoice : 'MAX'
+  // What is fetched. A range that starts before the first candle loads MAX, so
+  // "the same as MAX" is exact: the server counts 6M as 180 days, and a stock
+  // 182 days old would otherwise lose its first two sessions, and its compare
+  // indices theirs.
+  const dataRange = startsBeforeHistory(timeframe, firstDate) ? 'MAX' : timeframe
+  const indexComparison = useIndexComparison(data, dataRange, token)
   const comparison = indexComparison.comparison
   const comparing = comparison.base != null
   const priceChartData = comparing ? comparison.data : data
@@ -987,7 +1005,7 @@ function Instrument() {
       try {
         setLoading(true)
         setError(null)
-        const res = await fetchWithAbort(`/api/historical/${token}?tf=${timeframe}&t=${Date.now()}`, { signal: controller.signal })
+        const res = await fetchWithAbort(`/api/historical/${token}?tf=${dataRange}&t=${Date.now()}`, { signal: controller.signal })
         const resData = await res.json()
 
         if (resData.isError || resData.error) {
@@ -1013,7 +1031,7 @@ function Instrument() {
               return {
                 timestamp: c.date,
                 dateObj: new Date(c.date),
-                date: timeframe === '1D'
+                date: dataRange === '1D'
                   ? c.date.substring(11, 16) // Extracts "09:15" directly from "2026-04-07T09:15:00+05:30"
                   : safeDate,
                 open: c.open,
@@ -1026,7 +1044,7 @@ function Instrument() {
               };
             })
 
-            if (timeframe === '1D' && fullChartData.length > 0) {
+            if (dataRange === '1D' && fullChartData.length > 0) {
               const lastDateStr = fullChartData[fullChartData.length - 1].dateObj.toDateString();
               const todayData = fullChartData.filter(c => c.dateObj.toDateString() === lastDateStr);
               setData(todayData)
@@ -1047,11 +1065,27 @@ function Instrument() {
 
     fetchHistoricalData()
     return () => controller.abort();
-  }, [token, timeframe])
+  }, [token, dataRange])
 
   // Navigating to another instrument reuses this component, so drop the
   // previous stock's deep history — the fetch below re-runs when it's needed.
   useEffect(() => { setSignalBars([]) }, [token])
+
+  // First trading day for the timeframe row. The backend keeps it on disk after
+  // the first lookup, so this is one cheap call per page view.
+  useEffect(() => {
+    if (!token || token === '0') return;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetchWithAbort(`/api/first-candle/${token}`, { signal: controller.signal });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (typeof json?.firstDate === 'string') setFirstCandle({ token, date: json.firstDate });
+      } catch { /* unknown first date keeps the default timeframe row */ }
+    })();
+    return () => controller.abort();
+  }, [token])
 
   // Deep daily history (5Y) shared by the 10/50 signals (so the slow SMA is
   // warm even on a 3M view — the chart's own `data` is just the timeframe
@@ -1082,7 +1116,6 @@ function Instrument() {
     return () => controller.abort();
   }, [token, showSignals, activeTab, signalBars.length])
 
-  const tfOptions = ['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', '2Y', '3Y', '4Y', '5Y'];
 
   // Support/resistance levels for the chart overlay (intraday 1D excluded —
   // pivots there are noise). Recomputed whenever the visible candles change.
@@ -1562,21 +1595,29 @@ function Instrument() {
                 const minLow = Math.min(...data.map(d => d.low));
                 const ret = endPrice - startPrice;
                 const retPct = ((ret / startPrice) * 100).toFixed(2);
+                // The dates each card covers, printed, so a range that came back
+                // shorter than its button (or a compare chart that starts later)
+                // is visible instead of quietly changing what the numbers mean.
+                const spanStyle = { display: 'block', fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.25rem' };
+                const span = `${data[0].date} – ${data[data.length - 1].date}`;
                 return (
                   <>
                     <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
                       <span className="label" style={{ fontSize: '0.85rem' }}>Period High</span>
                       <span className="value" style={{ fontSize: '1.25rem' }}>₹{maxHigh.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                      <span style={spanStyle}>{span}</span>
                     </div>
                     <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
                       <span className="label" style={{ fontSize: '0.85rem' }}>Period Low</span>
                       <span className="value" style={{ fontSize: '1.25rem' }}>₹{minLow.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                      <span style={spanStyle}>{span}</span>
                     </div>
                     <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
                       <span className="label" style={{ fontSize: '0.85rem' }}>Period Returns</span>
                       <span className={`value ${ret >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.25rem' }}>
                         {ret >= 0 ? '+' : ''}₹{ret.toLocaleString('en-IN', { maximumFractionDigits: 2 })} ({retPct}%)
                       </span>
+                      <span style={spanStyle}>From the {data[0].date} close to {liveConsistent ? 'the live price' : `the ${data[data.length - 1].date} close`}</span>
                     </div>
                   </>
                 );
@@ -1587,24 +1628,29 @@ function Instrument() {
           {/* Chart Configuration */}
           <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ fontWeight: 'bold', color: 'var(--text-secondary)', marginRight: '0.5rem' }}></span>
-            {tfOptions.map(tf => (
-              <button
-                key={tf}
-                onClick={() => setTimeframe(tf)}
-                style={{
-                  background: timeframe === tf ? 'var(--accent)' : 'var(--bg-panel)',
-                  color: timeframe === tf ? '#fff' : 'var(--text-primary)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '4px',
-                  padding: '0.4rem 0.8rem',
-                  cursor: 'pointer',
-                  fontWeight: timeframe === tf ? 'bold' : 'normal',
-                  transition: 'all 0.2s'
-                }}
-              >
-                {tf}
-              </button>
-            ))}
+            {tfOptions.map(tf => {
+              const cutShort = startsBeforeHistory(tf, firstDate);
+              return (
+                <button
+                  key={tf}
+                  onClick={() => setTimeframe(tf)}
+                  title={cutShort ? `Starts before the first trading day on Kite, ${formatDay(firstDate)}. Shows everything since then, the same as MAX.`
+                    : tf === 'MAX' && firstDate ? `Since the first trading day on Kite, ${formatDay(firstDate)} (${historySpan(firstDate)})` : undefined}
+                  style={{
+                    background: timeframe === tf ? 'var(--accent)' : 'var(--bg-panel)',
+                    color: timeframe === tf ? '#fff' : cutShort ? 'var(--text-secondary)' : 'var(--text-primary)',
+                    border: cutShort ? '1px dashed var(--text-secondary)' : '1px solid var(--border)',
+                    borderRadius: '4px',
+                    padding: '0.4rem 0.8rem',
+                    cursor: 'pointer',
+                    fontWeight: timeframe === tf ? 'bold' : 'normal',
+                    transition: 'all 0.2s'
+                  }}
+                >
+                  {tf}
+                </button>
+              );
+            })}
             {timeframe !== '1D' && (
               <button
                 onClick={() => setShowBreakouts(v => !v)}
@@ -1661,6 +1707,16 @@ function Instrument() {
               </button>
             )}
           </div>
+
+          {/* How far back this stock's history goes, in words. MEESHO (listed
+              10 Dec 2025) had a MAX ending a year back, which read as a broken
+              MAX; the first date was only in a tooltip. */}
+          {(() => {
+            const line = historyCaption(firstDate, timeframe);
+            return line && (
+              <p style={{ margin: '-0.5rem 0 0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{line}</p>
+            );
+          })()}
 
           <IndexComparisonControls model={indexComparison} loading={loading} />
 
@@ -1954,64 +2010,52 @@ function Instrument() {
                   </span>
                 </div>
 
-                {/* MACD */}
-                {indicators.indicators.macd && (
-                  <>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>MACD Line</span>
-                      <span className={`value ${indicators.indicators.macd.MACD >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.25rem' }}>
-                        {fmtNum(indicators.indicators.macd.MACD)}
-                      </span>
-                      <span className={`label ${macdSignal(indicators.indicators.macd.MACD, indicators.indicators.macd.signal).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {macdSignal(indicators.indicators.macd.MACD, indicators.indicators.macd.signal).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>MACD Signal</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>{fmtNum(indicators.indicators.macd.signal)}</span>
-                      <span className={`label ${macdSignalLineStatus(indicators.indicators.macd.signal).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {macdSignalLineStatus(indicators.indicators.macd.signal).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>MACD Histogram</span>
-                      <span className={`value ${indicators.indicators.macd.histogram >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '1.25rem' }}>
-                        {fmtNum(indicators.indicators.macd.histogram)}
-                      </span>
-                      <span className={`label ${macdHistSignal(indicators.indicators.macd.histogram).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {macdHistSignal(indicators.indicators.macd.histogram).text}
-                      </span>
-                    </div>
-                  </>
-                )}
-
-                {/* Bollinger Bands */}
-                {indicators.indicators.bollingerBands && (
-                  <>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>BB Upper</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>₹{fmtNum(indicators.indicators.bollingerBands.upper)}</span>
-                      <span className={`label ${bbUpperSignal(indicators.indicators.bollingerBands).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {bbUpperSignal(indicators.indicators.bollingerBands).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>BB Middle</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>₹{fmtNum(indicators.indicators.bollingerBands.middle)}</span>
-                      <span className={`label ${maSignal(indicators.indicators.bollingerBands.middle).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {maSignal(indicators.indicators.bollingerBands.middle).text}
-                      </span>
-                    </div>
-                    <div className="glass-panel stat-card" style={{ padding: '1rem' }}>
-                      <span className="label" style={{ fontSize: '0.85rem' }}>BB Lower</span>
-                      <span className="value" style={{ fontSize: '1.25rem' }}>₹{fmtNum(indicators.indicators.bollingerBands.lower)}</span>
-                      <span className={`label ${bbLowerSignal(indicators.indicators.bollingerBands).color}`} style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        {bbLowerSignal(indicators.indicators.bollingerBands).text}
-                      </span>
-                    </div>
-                  </>
-                )}
               </div>
+
+              {/* MACD and Bollinger are three numbers each, so each gets one card:
+                  the graphic once, the numbers beneath in the order it reads.
+                  The status words are the same functions the separate cards used. */}
+              {(indicators.indicators.macd || indicators.indicators.bollingerBands) && (
+                <div className="grid" style={{ gap: '0.75rem', marginTop: '0.75rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))' }}>
+                  {indicators.indicators.macd && (() => {
+                    const m = indicators.indicators.macd;
+                    const hist = indicators.series?.macd?.histogram;
+                    return (
+                      <IndicatorGroupCard
+                        title="MACD (12, 26, 9)"
+                        explainTitle="MACD in plain English"
+                        explain={explainMacd({ macd: m.MACD, signal: m.signal, histogram: m.histogram, series: indicators.series?.macd, fmtDate })}
+                        cells={[
+                          { title: 'Line', value: fmtNum(m.MACD), valueClass: m.MACD >= 0 ? 'positive' : 'negative', status: macdSignal(m.MACD, m.signal) },
+                          { title: 'Signal', value: fmtNum(m.signal), status: macdSignalLineStatus(m.signal) },
+                          { title: 'Histogram', value: fmtNum(m.histogram), valueClass: m.histogram >= 0 ? 'positive' : 'negative', status: macdHistSignal(m.histogram) },
+                        ]}
+                      >
+                        {Array.isArray(hist) && hist.some(v => v != null)
+                          ? <MacdHistogram values={hist} dates={indicators.series.macd.dates} />
+                          : <MacdZeroStrip macd={m.MACD} signal={m.signal} />}
+                      </IndicatorGroupCard>
+                    );
+                  })()}
+                  {indicators.indicators.bollingerBands && (() => {
+                    const bb = indicators.indicators.bollingerBands;
+                    return (
+                      <IndicatorGroupCard
+                        title="Bollinger Bands (20, 2σ)"
+                        explainTitle="Bollinger Bands in plain English"
+                        explain={explainBollinger({ lower: bb.lower, middle: bb.middle, upper: bb.upper, price: indicators.currentPrice })}
+                        cells={[
+                          { title: 'Lower', value: `₹${fmtNum(bb.lower)}`, status: bbLowerSignal(bb) },
+                          { title: 'Middle', value: `₹${fmtNum(bb.middle)}`, status: maSignal(bb.middle) },
+                          { title: 'Upper', value: `₹${fmtNum(bb.upper)}`, status: bbUpperSignal(bb) },
+                        ]}
+                      >
+                        <BandStrip lower={bb.lower} middle={bb.middle} upper={bb.upper} price={indicators.currentPrice} />
+                      </IndicatorGroupCard>
+                    );
+                  })()}
+                </div>
+              )}
             </section>
           )}
 

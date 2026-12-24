@@ -19,6 +19,7 @@ const { buildTranslator, adaptResult, sampleOf } = require('./kiteTools');
 const { loadMarketCapClassifications } = require('./marketCapClassification');
 const { buildAlertsFreshness } = require('./alertsFreshness');
 const { prepareAlertCandles } = require('./alertCandles');
+const { walkDailyHistory, createFirstCandleStore } = require('./firstCandle');
 const { holdingMetrics, buildHoldingSummary } = require('./holdingMetrics');
 const { createAlertAuditService } = require('./alertAudit');
 const { fileRuleVersion, ruleFingerprint } = require('./signals/audit');
@@ -1038,6 +1039,55 @@ async function getScreenerHistory(token) {
   return screenerHistPromises[token];
 }
 
+// Whole daily history back to the first candle (firstCandle.js walks Kite's
+// 2000-day windows backwards until one comes back empty). Serves the
+// instrument page's MAX and 10Y+ charts, and is where the first trading day
+// comes from when it isn't on disk yet. Same 1h TTL and coalescing as the 4Y
+// cache: an old stock is ~7 Kite calls, so never launch two walks at once.
+const allDailyCache = {};     // token -> { data, timestamp }
+const allDailyPromises = {};  // token -> Promise<data[]>
+const firstCandleStore = createFirstCandleStore(path.join(__dirname, 'data', 'first-candle'));
+
+async function fetchDayWindowWithRetry(token, from, to) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const data = await fetchHistorical(parseInt(token, 10), from, to, 'day');
+      if (Array.isArray(data)) return data;
+    } catch (err) {
+      console.log(`  ⚠️  Full-history window attempt ${attempt} threw for token ${token}: ${err.message}`);
+    }
+    if (attempt < 3) await new Promise(r => setTimeout(r, 600 * attempt));
+  }
+  return null; // walkDailyHistory treats null as a failure, never as "no older data"
+}
+
+async function getOrFetchAllDaily(token) {
+  const cached = allDailyCache[token];
+  if (cached && (Date.now() - cached.timestamp < HISTORICAL_FULL_TTL)) return cached.data;
+  if (allDailyPromises[token]) return allDailyPromises[token];
+  allDailyPromises[token] = walkDailyHistory((from, to) => fetchDayWindowWithRetry(token, from, to))
+    .then(data => {
+      if (data.length > 0) {
+        allDailyCache[token] = { data, timestamp: Date.now() };
+        try { firstCandleStore.write(token, String(data[0].date).slice(0, 10)); } catch (err) {
+          console.log(`  ⚠️  Could not record first candle for ${token}: ${err.message}`);
+        }
+      }
+      return data;
+    })
+    .finally(() => { delete allDailyPromises[token]; });
+  return allDailyPromises[token];
+}
+
+// First trading day (YYYY-MM-DD) for the timeframe buttons. On disk after the
+// first lookup — it never changes — so later page views cost no Kite call.
+async function getFirstCandleDate(token) {
+  const known = firstCandleStore.read(token);
+  if (known) return known;
+  const data = await getOrFetchAllDaily(token);
+  return data.length ? String(data[0].date).slice(0, 10) : null;
+}
+
 async function fetchWithCache(toolName, cacheKey, args = {}) {
   const now = Date.now();
   if (apiCache[cacheKey].data && (now - apiCache[cacheKey].timestamp < CACHE_TTL)) {
@@ -1475,6 +1525,21 @@ app.get('/api/index-volume', async (req, res) => {
   }
 });
 
+// First day this instrument has a daily candle on Kite: its listing day, or
+// ~2000-01-03 for older stocks. The instrument page marks the timeframes that
+// start before it, and offers 10Y+ only as far back as it goes.
+app.get('/api/first-candle/:token', async (req, res) => {
+  if (!mcpClient) return res.status(500).json({ error: "MCP not connected" });
+  const { token } = req.params;
+  if (!/^\d+$/.test(token) || token === '0') return res.status(400).json({ error: 'Invalid instrument token' });
+  try {
+    const firstDate = await getFirstCandleDate(token);
+    res.json({ token, firstDate });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 app.get('/api/historical/:token', async (req, res) => {
   if (!mcpClient) return res.status(500).json({ error: "MCP not connected" });
   try {
@@ -1513,6 +1578,34 @@ app.get('/api/historical/:token', async (req, res) => {
         });
       }
       return res.json(result);
+    }
+
+    // MAX and anything past 5Y: the whole walked history (getOrFetchAllDaily),
+    // cut to the window. The instrument page only offers these when the stock
+    // has traded that long, so an NY chart is never a since-listing chart
+    // under a longer label. SMAs are aligned on the full series, as below.
+    const longYears = /^(\d+)Y$/.exec(tf);
+    if (tf === 'MAX' || (longYears && Number(longYears[1]) > 5)) {
+      const data = await getOrFetchAllDaily(token);
+      if (!Array.isArray(data) || data.length === 0) {
+        return res.json({ content: [{ type: "text", text: "[]" }] });
+      }
+      const closes = data.map(c => c.close);
+      const sma20Func = SMA.calculate({ period: 20, values: closes });
+      const sma5Func = SMA.calculate({ period: 5, values: closes });
+      const aligned = data.map((c, i) => ({
+        ...c,
+        sma20: i >= 19 ? sma20Func[i - 19] : null,
+        sma5: i >= 4 ? sma5Func[i - 4] : null
+      }));
+      let out = aligned;
+      if (tf !== 'MAX') {
+        const cutoff = new Date();
+        cutoff.setFullYear(cutoff.getFullYear() - Number(longYears[1]));
+        out = aligned.filter(c => new Date(c.date) >= cutoff);
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      return res.json({ content: [{ type: "text", text: JSON.stringify(out) }] });
     }
 
     // For 4Y, neither the 3-year historyCache nor a single MCP call (Kite caps
@@ -1746,6 +1839,15 @@ app.get('/api/indicators/:token', async (req, res) => {
     // Return only the latest values for the summary
     const latest = (arr) => arr.length > 0 ? arr[arr.length - 1] : null;
 
+    // The last 30 MACD bars, for the histogram drawn beside the MACD numbers
+    // on the instrument page. Sent from here, not recomputed in the browser
+    // from the chart's candles, because those depend on the selected timeframe
+    // (1D is intraday) — the bars must be the same arithmetic as the figures
+    // next to them. MACD output ends on the last close, so the two tails align
+    // by position. n is guarded because slice(-0) is the whole array.
+    const macdN = Math.min(30, macdResult.length);
+    const macdTail = macdN > 0 ? macdResult.slice(-macdN) : [];
+
     res.json({
       currentPrice: closes[closes.length - 1],
       dataPoints: closes.length,
@@ -1770,7 +1872,12 @@ app.get('/api/indicators/:token', async (req, res) => {
       series: {
         sma5: sma5.slice(-60),
         sma20: sma20.slice(-60),
-        dates: cached.slice(-60).map(c => c.date)
+        dates: cached.slice(-60).map(c => c.date),
+        macd: {
+          dates: macdN > 0 ? cached.slice(-macdN).map(c => String(c.date).slice(0, 10)) : [],
+          // Warm-up bars carry no histogram yet; null keeps them as gaps.
+          histogram: macdTail.map(m => (Number.isFinite(m.histogram) ? m.histogram : null)),
+        },
       }
     });
   } catch (err) {
@@ -3371,14 +3478,9 @@ app.get('/api/historical-full/:token', async (req, res) => {
 
 // ─── Relative Rotation Graph (RRG) ────────────────────────────
 // Sector index keys and their tokens are resolved at runtime from the quotes cache.
-const RRG_SECTOR_KEYS = [
-  "NSE:NIFTY BANK", "NSE:NIFTY IT", "NSE:NIFTY AUTO", "NSE:NIFTY PHARMA",
-  "NSE:NIFTY FMCG", "NSE:NIFTY REALTY", "NSE:NIFTY PSU BANK", "NSE:NIFTY METAL",
-  "NSE:NIFTY INFRA", "NSE:NIFTY ENERGY", "NSE:NIFTY FIN SERVICE",
-  "NSE:NIFTY PVT BANK", "NSE:NIFTY CONSR DURBL", "NSE:NIFTY HEALTHCARE",
-  "NSE:NIFTY MEDIA", "NSE:NIFTY COMMODITIES", "NSE:NIFTY CHEMICALS", "NSE:NIFTY OIL AND GAS",
-  "NSE:NIFTY IND DEFENCE"
-];
+// The list itself, with each index's display name, lives in rrg/indiaUniverse.js
+// where a frontend test can hold the Indices page's rows to it.
+const { INDIA_RRG_KEYS: RRG_SECTOR_KEYS, INDIA_RRG_NAMES: RRG_SECTOR_NAMES } = require('./rrg/indiaUniverse');
 
 // Broad-market + commodity rows the Indices Performance table renders that are
 // NOT RRG sectors. Prewarmed alongside the sectors so every tab opens warm.
@@ -3388,28 +3490,6 @@ const INDEX_BROAD_COMMODITY_KEYS = [
   "BSE:SENSEX",
   "NSE:GOLDBEES", "NSE:SILVERBEES", "NSE:HINDZINC", "NSE:HINDCOPPER",
 ];
-
-const RRG_SECTOR_NAMES = {
-  "NSE:NIFTY BANK": "NIFTY BANK",
-  "NSE:NIFTY IT": "NIFTY IT",
-  "NSE:NIFTY AUTO": "NIFTY AUTO",
-  "NSE:NIFTY PHARMA": "NIFTY PHARMA",
-  "NSE:NIFTY FMCG": "NIFTY FMCG",
-  "NSE:NIFTY REALTY": "NIFTY REALTY",
-  "NSE:NIFTY PSU BANK": "NIFTY PSU BANK",
-  "NSE:NIFTY METAL": "NIFTY METAL",
-  "NSE:NIFTY INFRA": "NIFTY INFRA",
-  "NSE:NIFTY ENERGY": "NIFTY ENERGY",
-  "NSE:NIFTY FIN SERVICE": "NIFTY FIN SERVICE",
-  "NSE:NIFTY PVT BANK": "NIFTY PRIVATE BANK",
-  "NSE:NIFTY CONSR DURBL": "NIFTY CONSUMER DURABLES",
-  "NSE:NIFTY HEALTHCARE": "NIFTY HEALTHCARE",
-  "NSE:NIFTY MEDIA": "NIFTY MEDIA",
-  "NSE:NIFTY COMMODITIES": "NIFTY COMMODITIES",
-  "NSE:NIFTY CHEMICALS": "NIFTY CHEMICALS",
-  "NSE:NIFTY OIL AND GAS": "NIFTY OIL AND GAS",
-  "NSE:NIFTY IND DEFENCE": "NIFTY INDIA DEFENCE"
-};
 
 // RRG maths: see rrg/series.js (rrgSeries, quadrantOf), shared by every RRG
 // route and the rotation track record.

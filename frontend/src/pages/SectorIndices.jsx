@@ -3,9 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip, Cell as RechartsCell, ResponsiveContainer } from 'recharts';
 import RRGChart from '../components/RRGChart';
 import { fetchWithAbort } from '../hooks/useFetchWithAbort';
+import BreadthStrip from '../components/BreadthStrip';
+import { ma50Trend, SESSION_CLOCK } from '../lib/ma50Cross';
 import { W_1W, W_1M, W_3M, rsiMultiplierFor, rsi14At, computeScoreMap } from '../lib/sectorAnalytics';
 import { adx14 as computeAdx14 } from '../lib/indicators';
 import { loadSectorComposite } from '../lib/sectorComposite';
+import { INDICES } from '../lib/indiaIndicesList';
 
 // ─── RRG Color Palette ─────────────────────────────────────────
 const RRG_COLORS = [
@@ -66,47 +69,6 @@ const HEADLINE_KEYS = [
 // Without this, NIFTY BANK and SENSEX would sit blank until you happened to
 // click through to Broad Market.
 const ALWAYS_LOADED_KEYS = new Set([...RRG_BENCHMARK_KEYS, ...HEADLINE_KEYS]);
-
-const INDICES = [
-  { key: "NSE:NIFTY 50", name: "NIFTY 50", category: "broad" },
-  { key: "NSE:NIFTY NEXT 50", name: "NIFTY NEXT 50", category: "broad" },
-  { key: "NSE:NIFTY 100", name: "NIFTY 100", category: "broad" },
-  { key: "NSE:NIFTY 200", name: "NIFTY 200", category: "broad" },
-  { key: "NSE:NIFTY 500", name: "NIFTY 500", category: "broad" },
-  { key: "NSE:NIFTY TOTAL MKT", name: "NIFTY TOTAL MKT", category: "broad" },
-  { key: "NSE:NIFTY MIDCAP 150", name: "NIFTY MIDCAP 150", category: "broad" },
-  { key: "NSE:NIFTY MIDCAP 100", name: "MIDCAP 100", category: "broad" },
-  { key: "NSE:NIFTY MID SELECT", name: "NIFTY MID SELECT", category: "broad" },
-  { key: "NSE:NIFTY SMLCAP 250", name: "NIFTY SMLCAP 250", category: "broad" },
-  { key: "NSE:NIFTY SMLCAP 100", name: "SMLCAP 100", category: "broad" },
-  { key: "BSE:SENSEX", name: "SENSEX", category: "broad" },
-  { key: "NSE:NIFTY BANK", name: "NIFTY BANK", category: "sector" },
-  { key: "NSE:NIFTY IT", name: "NIFTY IT", category: "sector" },
-  { key: "NSE:NIFTY AUTO", name: "NIFTY AUTO", category: "sector" },
-  { key: "NSE:NIFTY PHARMA", name: "NIFTY PHARMA", category: "sector" },
-  { key: "NSE:NIFTY FMCG", name: "NIFTY FMCG", category: "sector" },
-  { key: "NSE:NIFTY REALTY", name: "NIFTY REALTY", category: "sector" },
-  { key: "NSE:NIFTY PSU BANK", name: "NIFTY PSU BANK", category: "sector" },
-  { key: "NSE:NIFTY METAL", name: "NIFTY METAL", category: "sector" },
-  { key: "NSE:NIFTY INFRA", name: "NIFTY INFRA", category: "sector" },
-  { key: "NSE:NIFTY ENERGY", name: "NIFTY ENERGY", category: "sector" },
-  { key: "NSE:NIFTY FIN SERVICE", name: "NIFTY FIN SERVICE", category: "sector" },
-  { key: "NSE:NIFTY PVT BANK", name: "NIFTY PRIVATE BANK", category: "sector" },
-  { key: "NSE:NIFTY CONSR DURBL", name: "NIFTY CONSUMER DURABLES", category: "sector" },
-  { key: "NSE:NIFTY HEALTHCARE", name: "NIFTY HEALTHCARE", category: "sector" },
-  { key: "NSE:NIFTY MEDIA", name: "NIFTY MEDIA", category: "sector" },
-  { key: "NSE:NIFTY COMMODITIES", name: "NIFTY COMMODITIES", category: "sector" },
-  { key: "NSE:NIFTY CHEMICALS", name: "NIFTY CHEMICALS", category: "sector" },
-  { key: "NSE:NIFTY OIL AND GAS", name: "NIFTY OIL AND GAS", category: "sector" },
-  { key: "NSE:NIFTY IND DEFENCE", name: "NIFTY INDIA DEFENCE", category: "sector" },
-  // Synthetic: no tradable Kite index exists, so this row is built from an
-  // equal-weighted composite of its constituents (see /api/sector-composite).
-  { key: "NSE:NIFTY CAPITAL GOODS", name: "NIFTY CAPITAL GOODS", category: "sector", synthetic: true },
-  { key: "NSE:GOLDBEES", name: "GOLDBEES", category: "commodity" },
-  { key: "NSE:SILVERBEES", name: "SILVERBEES", category: "commodity" },
-  { key: "NSE:HINDZINC", name: "HINDUSTAN ZINC", category: "commodity" },
-  { key: "NSE:HINDCOPPER", name: "HINDUSTAN COPPER", category: "commodity" },
-];
 
 const SYNTHETIC_KEYS = new Set(INDICES.filter(index => index.synthetic).map(index => index.key));
 
@@ -446,7 +408,13 @@ function SectorIndices() {
 
           setData(prev => prev.map(row => {
             const u = updates.find(x => x.id === row.id);
-            return u ? { ...row, price: u.price, '1D': u['1D'], token: u.token ?? row.token } : row;
+            if (!u) return row;
+            // The 50DMA side follows the live price, as on US Indices: decided
+            // once at history load, it went stale with every quote after, and
+            // the breadth lists would show "crossing now" a minute late or
+            // never. sma50 is the average that load computed.
+            const aboveSma50 = row.sma50 > 0 && u.price > 0 ? u.price > row.sma50 : row.aboveSma50;
+            return { ...row, price: u.price, '1D': u['1D'], token: u.token ?? row.token, aboveSma50 };
           }));
           setLoading(false);
           setLastUpdated(new Date());
@@ -498,18 +466,19 @@ function SectorIndices() {
 
     const enrichFromSeries = (sorted, latestPrice) => {
       const historyObj = calculateHistoricalReturns(sorted, latestPrice);
-      let aboveSma50 = null;
+      let aboveSma50 = null, sma50 = null;
       if (sorted.length >= 50) {
-        const sma50 = sorted.slice(-50).reduce((s, c) => s + c.close, 0) / 50;
+        sma50 = sorted.slice(-50).reduce((s, c) => s + c.close, 0) / 50;
         aboveSma50 = latestPrice > sma50;
       }
+      const ma50 = ma50Trend(sorted, { clock: SESSION_CLOCK.IN });
       const rsi14 = rsi14At(sorted, sorted.length - 1);
       const sparkline = sorted.slice(-30).map(c => ({ v: c.close }));
       const history = sorted.slice(-120).map(c => ({ date: c.date, close: c.close }));
       // `sorted` here is the synthetic equal-weight composite series (close only,
       // no true high/low for an index composite), so ADX can't be computed.
       const adx14 = null;
-      return { ...historyObj, sparkline, aboveSma50, rsi14, adx14, history };
+      return { ...historyObj, sparkline, aboveSma50, sma50, ma50, rsi14, adx14, history };
     };
 
     let running = false;
@@ -645,12 +614,20 @@ function SectorIndices() {
       const latestPrice = index.price;
       const historyObj = calculateHistoricalReturns(sorted, latestPrice);
 
-      // Compute SMA50
-      let aboveSma50 = null;
+      // Compute SMA50. Kept on the row (sma50) so a later quote can re-decide
+      // the side at the live price against this same average.
+      let aboveSma50 = null, sma50 = null;
       if (sorted.length >= 50) {
-        const sma50 = sorted.slice(-50).reduce((s, c) => s + c.close, 0) / 50;
+        sma50 = sorted.slice(-50).reduce((s, c) => s + c.close, 0) / 50;
         aboveSma50 = latestPrice > sma50;
       }
+
+      // When it last closed across that average, for the breadth lists. From
+      // the full series — the 120-bar tail kept below would leave a cross
+      // older than ~70 sessions undatable — on the IST clock: today's bar is
+      // left out until 16:00 IST, and a live price across the line from the
+      // last finished close shows as "crossing now".
+      const ma50 = ma50Trend(sorted, { clock: SESSION_CLOCK.IN });
 
       // Compute RSI-14 (Wilder's smoothed method)
       let rsi14 = null;
@@ -691,13 +668,13 @@ function SectorIndices() {
 
       setData(prevData => prevData.map(item =>
         item.id === index.id
-          ? { ...item, ...historyObj, sparkline, aboveSma50, rsi14, adx14, history }
+          ? { ...item, ...historyObj, sparkline, aboveSma50, sma50, ma50, rsi14, adx14, history }
           : item
       ));
     } else {
       setData(prevData => prevData.map(item =>
         item.id === index.id
-          ? { ...item, '1W': 0, '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '2Y': 0, '3Y': 0, sparkline: null, aboveSma50: null, rsi14: null }
+          ? { ...item, '1W': 0, '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '2Y': 0, '3Y': 0, sparkline: null, aboveSma50: null, sma50: null, ma50: null, rsi14: null }
           : item
       ));
     }
@@ -1266,6 +1243,12 @@ function SectorIndices() {
           </button>
         </div>
       </div>
+
+      {/* Sector breadth: the US Indices strip's two chips and 50DMA lists, for
+          the sector indices. It describes closes already printed and is not
+          scored as a forecast (see ma50Cross.js). Hidden on Commodities,
+          where it would sit above rows it does not describe. */}
+      {activeTab !== 'commodity' && <BreadthStrip rows={data} market="IN" />}
 
       {/* Momentum Score Bar Chart */}
       <style>{`

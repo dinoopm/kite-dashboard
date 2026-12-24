@@ -1,9 +1,18 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+// getEtfHoldings records every fetch for /status. Point that at a scratch
+// directory before anything loads healthLog, or these stubbed fetches would
+// land in the real backend/data/health and show on the status page.
+process.env.HEALTH_LOG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'holdings-health-'));
+const { readOne } = require('./healthLog');
 
 const {
   parseDefiance, parseFirstTrust, parseGlobalXCsv, splitCsvLine, cleanSymbol, ISSUER_SOURCES,
-  parseGlobalXPage, parseStockAnalysisPage, getEtfHoldings,
+  parseGlobalXPage, parseStockAnalysisPage, getEtfHoldings, holdingsFailure, HOLDINGS_SOURCES,
 } = require('./etfHoldings');
 
 // Fixtures are trimmed real responses, captured 2026-08-13. The parsers are
@@ -210,6 +219,80 @@ describe('redesigned holdings sources', () => {
   });
 });
 
+// Trimmed from stockanalysis.com/etf/ufo/holdings/ on 2026-12-09. Rows stopped
+// being {no:1,s:…,n:…} objects and became positional arrays whose meaning is
+// given by the adjacent `columns` list. Numbers are JS literals (.13, -.11),
+// so the rows are not JSON. The format change emptied every StockAnalysis fund
+// at once: Space Technology (UFO) showed "holdings could not be loaded".
+const STOCKANALYSIS_COLUMNAR_PAGE = `<script>{relatedEtfs:{data:{columns:["s","n"],rows:[["$ARKX","ARK Space Exploration ETF"]]}},`
+  + `holdingsTable:{query:{type:"a",index:"holdings",holdingsOf:"UFO",main:"holdingWeight",sortDirection:"desc",columns:["no","s","n","holdingWeight","holdingShares","price","change"],count:null},`
+  + `data:{columns:["s","n","holdingWeight","holdingShares","price","change"],rows:[`
+  + `["$SPCX","Space Exploration Technologies Corp.",14.37,433509,135.125,5.4],`
+  + `["$GRMN","Garmin Ltd.",5.5,75600,287.05,.13],`
+  + `["$TRMB","Trimble Inc.",4.94,361676,54.76,-.11],`
+  + `["@TSX-MDA","MDA Space Ltd.",3.66,460269,44.8,2.03],`
+  + `["$GSAT","Globalstar, Inc.",3.54,163509,86.75,.49],`
+  + `["@TYO-9412","SKY Perfect JSAT Corporation",1.18,426767,1771,.68],`
+  + `["$HAWK","HawkEye 360, Inc.",1.17,236031,18.99,null]],noStart:1},resultsCount:25,paginated:false,hasShares:true}}</script>`;
+
+describe('StockAnalysis columnar payload (2026-12)', () => {
+  test('reads symbol and name from the holdings table rows', () => {
+    assert.deepEqual(parseStockAnalysisPage(STOCKANALYSIS_COLUMNAR_PAGE), [
+      { symbol: 'SPCX', name: 'Space Exploration Technologies Corp.' },
+      { symbol: 'GRMN', name: 'Garmin Ltd.' },
+      { symbol: 'TRMB', name: 'Trimble Inc.' },
+      // @TSX-MDA and @TYO-9412 have no confirmed US line, so they are dropped
+      // rather than guessed — same rule as the object-literal format.
+      { symbol: 'GSAT', name: 'Globalstar, Inc.' },
+      { symbol: 'HAWK', name: 'HawkEye 360, Inc.' },
+    ]);
+  });
+
+  test('ignores tables on the page that are not the holdings table', () => {
+    const rows = parseStockAnalysisPage(STOCKANALYSIS_COLUMNAR_PAGE);
+    assert.ok(!rows.some(r => r.symbol === 'ARKX'));
+  });
+
+  test('locates symbol and name by the columns list, not by position', () => {
+    const page = `holdingsTable:{data:{columns:["holdingWeight","n","price","s"],rows:[[4.66,"Rocket Lab Corporation",57.14,"$RKLB"],[1.2,"A \\"Quoted\\" Co, Inc.",1,"$TEST"]]}}`;
+    assert.deepEqual(parseStockAnalysisPage(page), [
+      { symbol: 'RKLB', name: 'Rocket Lab Corporation' },
+      { symbol: 'TEST', name: 'A "Quoted" Co, Inc.' },
+    ]);
+  });
+
+  test('a holdings table without symbol and name columns yields nothing', () => {
+    assert.deepEqual(parseStockAnalysisPage('holdingsTable:{data:{columns:["price","change"],rows:[[1,2]]}}'), []);
+  });
+
+  test('a fund served only by StockAnalysis resolves end to end', async t => {
+    t.mock.method(global, 'fetch', async url => {
+      if (url.includes('/api/')) return new Response('{"status":404}', { status: 404 });
+      return new Response(STOCKANALYSIS_COLUMNAR_PAGE);
+    });
+    const rows = await getEtfHoldings('UFO');
+    assert.deepEqual(rows.map(r => r.symbol), ['SPCX', 'GRMN', 'TRMB', 'GSAT', 'HAWK']);
+    assert.equal(holdingsFailure('UFO'), null);
+  });
+
+  // What the page shows when a fund has no curated fallback. Before, every
+  // failure read "please try again", including this one, which no retry fixes.
+  test('an unreadable page is reported as such, not as a transient failure', async t => {
+    t.mock.method(global, 'fetch', async url => {
+      if (url.includes('/api/')) return new Response('{"status":404}', { status: 404 });
+      return new Response('<html>a page in some future shape</html>');
+    });
+    assert.equal(await getEtfHoldings('REMX'), null);
+    assert.equal(holdingsFailure('remx'), 'StockAnalysis returned the REMX holdings page, but no holdings could be read from it');
+  });
+
+  test('an HTTP failure names the status', async t => {
+    t.mock.method(global, 'fetch', async () => new Response('', { status: 503 }));
+    assert.equal(await getEtfHoldings('ICLN'), null);
+    assert.match(holdingsFailure('ICLN'), /HTTP 503/);
+  });
+});
+
 describe('ISSUER_SOURCES', () => {
   // Measured, not assumed: the first version of this change routed UFO to
   // Procure's fund page, which publishes only a top-10 table — 10 names against
@@ -229,5 +312,52 @@ describe('ISSUER_SOURCES', () => {
       assert.match(src.url, /^https:\/\//, `${sym} url`);
       assert.equal(typeof src.parse, 'function', `${sym} parser`);
     }
+  });
+});
+
+// What /status reads (systemStatus.js, "ETF holdings sources"). Each source
+// keeps every fund's latest outcome, so "one fund blipped" and "the source
+// returns nothing for every fund" can be told apart there.
+describe('source health records', () => {
+  test('each source records each fund it was asked for, and a union records its two halves apart', async t => {
+    t.mock.method(global, 'fetch', async url => {
+      if (url.includes('defianceetfs.com')) return new Response('<html>no holdings table any more</html>');
+      if (url.includes('ssga.com')) return new Response('', { status: 404 });
+      if (url.includes('/api/')) return new Response('', { status: 404 });
+      if (url.includes('/robo/')) return new Response('<html>a page in some future shape</html>');
+      return new Response(STOCKANALYSIS_COLUMNAR_PAGE);
+    });
+    // QTUM still resolves (StockAnalysis carries it), but its issuer failed,
+    // and that is recorded against the issuer, not hidden by the union.
+    assert.equal((await getEtfHoldings('QTUM')).length, 5);
+    assert.equal(await getEtfHoldings('ROBO'), null);
+    assert.equal(await getEtfHoldings('XBI'), null);
+
+    const sa = readOne('holdings-stockanalysis');
+    assert.equal(sa.label, 'StockAnalysis');
+    assert.deepEqual([sa.funds.QTUM.ok, sa.funds.QTUM.count], [true, 5]);
+    assert.equal(sa.funds.ROBO.ok, false);
+    assert.match(sa.funds.ROBO.error, /ROBO holdings page, but no holdings could be read/);
+    assert.equal(sa.lastOkFund, 'QTUM');
+
+    const defiance = readOne('holdings-defiance');
+    assert.equal(defiance.funds.QTUM.ok, false);
+    assert.match(defiance.funds.QTUM.error, /issuer QTUM: no holdings parsed/);
+    assert.equal(defiance.lastOkAt, null);
+
+    assert.equal(readOne('holdings-ssga').funds.XBI.ok, false);
+    assert.match(readOne('holdings-ssga').funds.XBI.error, /SSGA XBI 404/);
+  });
+
+  test('a timeout is recorded in words, not as an AbortError', async t => {
+    t.mock.method(global, 'fetch', async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); });
+    assert.equal(await getEtfHoldings('KRE'), null);
+    assert.equal(readOne('holdings-ssga').funds.KRE.error, 'the holdings source did not answer within 12 seconds');
+  });
+
+  // A source /status does not list would record into a file nobody reads.
+  test('every issuer reports under a source the status page lists', () => {
+    for (const [sym, src] of Object.entries(ISSUER_SOURCES)) assert.ok(HOLDINGS_SOURCES[src.source], `${sym} -> ${src.source}`);
+    assert.ok(HOLDINGS_SOURCES.stockanalysis && HOLDINGS_SOURCES.ssga);
   });
 });

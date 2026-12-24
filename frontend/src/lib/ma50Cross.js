@@ -24,20 +24,32 @@
 //
 // Only finished sessions count. During the trading day the series ends in
 // today's bar, whose "close" is just the latest print; a cross on it is no
-// more settled than the live price. So today's bar is left out until 16:15 New
-// York (sessionComplete, the same cut rrg/series.js weekComplete uses), and a
-// live price across the line from the last finished close shows as "crossing
-// now" with no date — never as a cross "0 sessions ago" that may undo itself
-// by the bell.
+// more settled than the live price. So today's bar is left out until the
+// market's session clock says it is final (SESSION_CLOCK below), and a live
+// price across the line from the last finished close shows as "crossing now"
+// with no date — never as a cross "0 sessions ago" that may undo itself by the
+// bell.
 //
 // Sessions are bars, never calendar days. And they are counted on the calendar
 // every loaded row shares (sessionCalendar), not on one fund's own bars: a thin
 // ETF with no print one day has no bar for it, and counting its own bars would
 // make its cross look a session more recent than it was.
 
-import { etDate } from './vixPage.js'
-
 export const MA_PERIOD = 50
+
+// Each market's bars are dated in its own time zone, and a session is final
+// at `closeMinutes` past local midnight on its own date.
+//   US  16:15 New York, the cut rrg/series.js weekComplete reads a week by.
+//   IN  16:00 IST, the line the sector detail page (marketConfig.js) and the
+//       NSE scrapers (backend/scraper/sessionClock.js) already use: the
+//       closing auction ends at 15:40 and index closes are set from it.
+// The zone matters as much as the hour. Kite stamps an Indian daily bar at IST
+// midnight, which in New York is 13:30 the day before, so an Indian series
+// read on the US clock files every bar a session early.
+export const SESSION_CLOCK = {
+  US: { timeZone: 'America/New_York', closeMinutes: 16 * 60 + 15 },
+  IN: { timeZone: 'Asia/Kolkata', closeMinutes: 16 * 60 },
+}
 // The average's direction is its change over the last two weeks: one week of a
 // 50-bar mean moves too little to read, a month lags the turn it describes.
 export const SLOPE_SESSIONS = 10
@@ -49,41 +61,55 @@ export const FRESH_SESSIONS = 5
 // Length of the distance path the row's small line draws.
 export const PATH_SESSIONS = 20
 
-// etDate builds a fresh Intl formatter per call, and this file reads every bar
-// of four years for ~30 funds, again on each render while rows stream in —
-// 2.6 s for one pass, measured. The ET day of a given timestamp never changes,
-// so each distinct string is converted once.
+// A fresh Intl formatter per bar cost 2.6 s for one pass over four years of
+// ~30 funds, measured, again on each render while rows stream in. So there is
+// one formatter per zone, and the local day of a given timestamp — which never
+// changes — is converted once per zone.
+const formatters = new Map()
+function formatterFor(timeZone, withClock) {
+  const key = `${timeZone}|${withClock}`
+  let f = formatters.get(key)
+  if (!f) {
+    f = withClock
+      ? new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      : new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    formatters.set(key, f)
+  }
+  return f
+}
+
 const dayCache = new Map()
-function etDay(value) {
+/** An instant as its calendar date in `timeZone`; a plain date passes through. */
+function localDay(value, timeZone) {
   if (typeof value !== 'string') value = value instanceof Date ? value.toISOString() : null
   if (!value) return null
-  let d = dayCache.get(value)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
+  const key = `${timeZone}|${value}`
+  let d = dayCache.get(key)
   if (d === undefined) {
-    d = etDate(value)
+    const t = new Date(value)
+    d = Number.isFinite(+t) ? formatterFor(timeZone, false).format(t) : null
     if (dayCache.size > 100_000) dayCache.clear()
-    dayCache.set(value, d)
+    dayCache.set(key, d)
   }
   return d
 }
 
-const ET_CLOCK = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-})
 // The clock is read once per pass, not once per bar.
-function completeBefore(now) {
-  const p = Object.fromEntries(ET_CLOCK.formatToParts(now).map(x => [x.type, x.value]))
+function completeBefore(now, { timeZone, closeMinutes } = SESSION_CLOCK.US) {
+  const p = Object.fromEntries(formatterFor(timeZone, true).formatToParts(now).map(x => [x.type, x.value]))
   const today = `${p.year}-${p.month}-${p.day}`
-  const closed = +p.hour * 60 + +p.minute >= 16 * 60 + 15
+  const closed = +p.hour * 60 + +p.minute >= closeMinutes
   return (date) => date < today || (date === today && closed)
 }
 
 /**
- * Has the regular session on this ET date finished? 16:15 New York on the day
- * itself, or any later date. Early-close days read as open until 16:15 — late,
- * never early.
+ * Has the regular session on this local date finished? Its clock's close on
+ * the day itself (16:15 New York by default), or any later date. Early-close
+ * days read as open until then — late, never early.
  */
-export function sessionComplete(date, now = new Date()) {
-  return completeBefore(now)(date)
+export function sessionComplete(date, now = new Date(), clock = SESSION_CLOCK.US) {
+  return completeBefore(now, clock)(date)
 }
 
 /**
@@ -91,7 +117,7 @@ export function sessionComplete(date, now = new Date()) {
  * Null when there are fewer than MA_PERIOD usable closes.
  *
  *   state      'above' | 'below', at the latest close
- *   crossDate  ET date of the first close on that side; null when the side
+ *   crossDate  local date of the first close on that side; null when the side
  *              has held since the first bar that has an average (then
  *              `atLeast` is the lower bound on how long, in sessions)
  *   sessionsAgo  bars after crossDate in this fund's own series
@@ -99,20 +125,20 @@ export function sessionComplete(date, now = new Date()) {
  *   distPath   % distance at each of the last PATH_SESSIONS closes
  *   slopePct, slope   the average's % change over SLOPE_SESSIONS, and
  *              'rising' | 'falling' | 'flat' (null when too short)
- *   asOf       ET date of the latest finished close
- *   openBar    ET date of a bar left out because its session is still
+ *   asOf       local date of the latest finished close
+ *   openBar    local date of a bar left out because its session is still
  *              trading, else null
  */
-export function ma50Trend(bars, { period = MA_PERIOD, now = new Date() } = {}) {
-  // Clean and sort: one close per ET date, last write wins, junk dropped.
+export function ma50Trend(bars, { period = MA_PERIOD, now = new Date(), clock = SESSION_CLOCK.US } = {}) {
+  // Clean and sort: one close per local date, last write wins, junk dropped.
   const byDate = new Map()
   for (const b of bars || []) {
     if (!b || !(Number.isFinite(b.close) && b.close > 0)) continue
-    const date = etDay(b.date)
+    const date = localDay(b.date, clock.timeZone)
     if (date) byDate.set(date, b.close)
   }
   const all = [...byDate].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  const complete = completeBefore(now)
+  const complete = completeBefore(now, clock)
   const pts = all.filter(([d]) => complete(d))
   const openBar = pts.length < all.length ? all[all.length - 1][0] : null
   const n = pts.length
@@ -169,16 +195,16 @@ export function ma50Trend(bars, { period = MA_PERIOD, now = new Date() } = {}) {
 }
 
 /**
- * Every finished session any loaded row has a bar for, as sorted ET dates.
+ * Every finished session any loaded row has a bar for, as sorted local dates.
  * Built from the rows' `history` tails, so it reaches back as far as those do
  * (~120 sessions); a cross older than that is counted on the row's own bars.
  */
-export function sessionCalendar(rows, { now = new Date() } = {}) {
-  const complete = completeBefore(now)
+export function sessionCalendar(rows, { now = new Date(), clock = SESSION_CLOCK.US } = {}) {
+  const complete = completeBefore(now, clock)
   const set = new Set()
   for (const r of rows || []) {
     for (const b of r?.history || []) {
-      const d = etDay(b?.date)
+      const d = localDay(b?.date, clock.timeZone)
       if (d && complete(d)) set.add(d)
     }
   }
@@ -209,8 +235,9 @@ export function crossView(row, { calendar } = {}) {
   }
   // Distance follows the live price against the average the column was
   // decided by (which includes today's bar while it trades), so its sign
-  // always agrees with the column the row is listed in.
-  const colSma = row.pricingInputs?.sma50 > 0 ? row.pricingInputs.sma50 : t.sma50
+  // always agrees with the column the row is listed in. The US page carries
+  // that average in pricingInputs; the Indian page, which has none, as sma50.
+  const colSma = row.pricingInputs?.sma50 > 0 ? row.pricingInputs.sma50 : row.sma50 > 0 ? row.sma50 : t.sma50
   const distPct = row.price > 0 && colSma > 0 ? (row.price / colSma - 1) * 100 : t.distPct
 
   return {
@@ -238,7 +265,7 @@ const group = (v) => (!v ? 3 : v.pending ? 0 : v.sessionsAgo != null ? 1 : 2)
  * Ties go by ticker: an order that broke them by distance or slope would be
  * ranking by "strength", which this panel does not claim to measure.
  */
-export function orderByCross(rows, { calendar = sessionCalendar(rows) } = {}) {
+export function orderByCross(rows, { clock = SESSION_CLOCK.US, calendar = sessionCalendar(rows, { clock }) } = {}) {
   return (rows || [])
     .map(r => ({ ...r, cross: crossView(r, { calendar }) }))
     .sort((a, b) => {
@@ -251,6 +278,6 @@ export function orderByCross(rows, { calendar = sessionCalendar(rows) } = {}) {
 }
 
 /** How many rows closed across within the last FRESH_SESSIONS sessions. */
-export function freshCount(rows, { calendar = sessionCalendar(rows) } = {}) {
+export function freshCount(rows, { clock = SESSION_CLOCK.US, now = new Date(), calendar = sessionCalendar(rows, { clock, now }) } = {}) {
   return (rows || []).filter(r => crossView(r, { calendar })?.fresh).length
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ma50Trend, crossView, sessionCalendar, orderByCross, freshCount, sessionComplete,
-  MA_PERIOD, FRESH_SESSIONS, PATH_SESSIONS,
+  MA_PERIOD, FRESH_SESSIONS, PATH_SESSIONS, SESSION_CLOCK,
 } from './ma50Cross.js'
 import { historyPricingInputs, returnsAtPrice } from './usIndexPricing.js'
 
@@ -218,4 +218,77 @@ test('today’s bar while the session trades is left out of the cross history', 
   assert.equal(lateCalendar[lateCalendar.length - 1], '2026-12-03')
   const quiet = { ...row, price: 70, ...returnsAtPrice(inputs, 70) }
   assert.equal(crossView(quiet, { calendar: lateCalendar }).sessionsAgo, 4)
+})
+
+// ─── Indian indices: IST dates, final at 16:00 IST ──────────────────────────
+// Kite stamps an Indian daily bar at IST midnight ("2026-12-09T00:00:00+05:30").
+// Read in New York that instant is 13:30 the DAY BEFORE, so every Indian bar
+// read on the US clock would be filed a session early, and today's bar would
+// be "complete" from 01:45 IST.
+function istBars(closes, end = '2026-12-09') {
+  return bars(closes, end).map(b => ({ ...b, date: `${b.date.slice(0, 10)}T00:00:00+05:30` }))
+}
+const IN = { clock: SESSION_CLOCK.IN }
+
+test('an Indian session is complete at 16:00 IST on its own date', () => {
+  assert.equal(sessionComplete('2026-12-09', new Date('2026-12-09T10:29:00Z'), SESSION_CLOCK.IN), false) // 15:59 IST
+  assert.equal(sessionComplete('2026-12-09', new Date('2026-12-09T10:30:00Z'), SESSION_CLOCK.IN), true)  // 16:00 IST
+  // The US clock, unchanged by the option existing: 16:15 New York.
+  assert.equal(sessionComplete('2026-12-09', new Date('2026-12-09T10:30:00Z')), false)
+})
+
+test('Indian bars are dated in IST, not shifted a day by a New York reading', () => {
+  const up = Array.from({ length: 60 }, (_, i) => 100 + i * 0.5)
+  const b = istBars([...up, ...flat(3, 80)], '2026-12-09')
+  const evening = new Date('2026-12-09T13:00:00Z') // 18:30 IST
+  const t = ma50Trend(b, { now: evening, ...IN })
+  assert.equal(t.asOf, '2026-12-09')
+  assert.equal(t.crossDate, '2026-12-07')
+  assert.equal(t.sessionsAgo, 2)
+  assert.equal(t.openBar, null)
+  const cal = sessionCalendar([{ history: b }], { now: evening, ...IN })
+  assert.equal(cal[cal.length - 1], '2026-12-09')
+  assert.equal(cal.includes('2026-12-06'), false, 'no Saturday: nothing was read a day early')
+})
+
+test('today’s Indian bar is left out until 16:00 IST', () => {
+  const up = Array.from({ length: 60 }, (_, i) => 100 + i * 0.5)
+  const b = istBars([...up, ...flat(3, 80), 200], '2026-12-10')
+  const midday = new Date('2026-12-10T06:30:00Z') // 12:00 IST
+  const during = ma50Trend(b, { now: midday, ...IN })
+  assert.equal(during.state, 'below')
+  assert.equal(during.asOf, '2026-12-09')
+  assert.equal(during.openBar, '2026-12-10')
+  assert.equal(sessionCalendar([{ history: b }], { now: midday, ...IN }).at(-1), '2026-12-09')
+
+  const after = ma50Trend(b, { now: new Date('2026-12-10T10:45:00Z'), ...IN }) // 16:15 IST
+  assert.equal(after.state, 'above')
+  assert.equal(after.sessionsAgo, 0)
+  assert.equal(after.openBar, null)
+})
+
+test('the Indian columns order the same way, on the shared IST calendar', () => {
+  const up = Array.from({ length: 60 }, (_, i) => 100 + i * 0.5)
+  const evening = new Date('2026-12-09T13:00:00Z')
+  const row = (id, closes, price) => {
+    const history = istBars(closes, '2026-12-09')
+    const ma50 = ma50Trend(history, { now: evening, ...IN })
+    return { id, history, ma50, price, aboveSma50: price > ma50.sma50, sma50: ma50.sma50 }
+  }
+  const older = row('NSE:NIFTY IT', [...up, ...flat(6, 80)], 80)
+  const newer = row('NSE:NIFTY BANK', [...up, ...flat(2, 80)], 80)
+  const ordered = orderByCross([older, newer], { ...IN, calendar: sessionCalendar([older, newer], { now: evening, ...IN }) })
+  assert.deepEqual(ordered.map(r => [r.id, r.cross.sessionsAgo]), [['NSE:NIFTY BANK', 1], ['NSE:NIFTY IT', 5]])
+  assert.equal(freshCount([older, newer], { now: evening, ...IN }), 1)
+})
+
+// The Indian page has no pricingInputs. Its column is decided against the
+// average of the last 50 bars INCLUDING today's, carried as row.sma50, and
+// the distance must be measured against that same average or its sign can
+// disagree with the column the row is listed in.
+test('distance follows row.sma50 when a page has no pricingInputs', () => {
+  const t = ma50Trend(istBars(flat(60, 100), '2026-12-09'), { now: new Date('2026-12-09T13:00:00Z'), ...IN })
+  const v = crossView({ id: 'X', price: 99, ma50: t, sma50: 98, aboveSma50: true })
+  assert.ok(v.distPct > 0, 'listed above, so the distance is positive')
+  assert.equal(v.side, 'above')
 })

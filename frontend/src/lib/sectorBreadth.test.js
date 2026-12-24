@@ -48,3 +48,23 @@ test('a stock with too little history for SMA-50 is left out of that percentage 
   assert.equal(b.sma.pct50, 100)
   assert.equal(b.sma.count50, 1)
 })
+
+// The cards print when each stock crossed and list the newest move first.
+test('SMA lists carry each stock\'s cross and read newest cross first', () => {
+  const sessions = ['2026-11-27', '2026-11-28', '2026-12-01', '2026-12-02', '2026-12-03']
+  const trend = (state, crossDate, sessionsAgo) =>
+    ({ state, crossDate, sessionsAgo, atLeast: null, measuredSince: '2023-09-26', asOf: '2026-12-03', openBar: null })
+  const withCross = (r, t50) => ({ ...r, smaCross: { sessions, 50: t50, 200: null } })
+  const b = computeSectorBreadth([
+    withCross(row('Bank of Baroda', 'BANKBARODA', 1, true, true), trend('above', '2026-11-27', 4)),
+    withCross(row('Canara Bank', 'CANBK', 2, true, true), trend('above', '2026-12-02', 1)),
+    withCross(row('Indian Overseas Bank', 'IOB', 3, false, false), trend('below', '2026-11-28', 3)),
+    row('No history yet', 'NEW', 4, true, true),
+  ])
+  assert.deepEqual(b.sma.above50stocks.map(s => s.symbol), ['CANBK', 'BANKBARODA', 'NEW'])
+  assert.equal(b.sma.above50stocks[0].cross.crossDate, '2026-12-02')
+  assert.equal(b.sma.above50stocks[0].cross.fresh, true)
+  assert.equal(b.sma.below50stocks[0].cross.sessionsAgo, 3)
+  assert.equal(b.sma.above50stocks[2].cross, undefined, 'a row without history keeps the plain shape')
+  assert.equal(b.sma.above200stocks[0].cross, undefined, 'no 200-day history, no 200-day cross')
+})

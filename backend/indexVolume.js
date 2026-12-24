@@ -304,12 +304,20 @@ function startBackfill(dates, opts) {
   return backfill.running;
 }
 
-// The NSE indices the app actually charts: the Dashboard's list in server.js
-// and the Indices page's in SectorIndices.jsx. Read from those files rather
-// than copied, so the thrust scorer measures exactly the charts the lime bars
-// appear on, and indexVolume.test.js holds every one of them to a name the
-// archive knows.
-const APP_INDEX_SOURCES = ['server.js', '../frontend/src/pages/SectorIndices.jsx'];
+// The NSE indices the app actually charts: the Dashboard's list in server.js,
+// the Indices page's rows (frontend/src/lib/indiaIndicesList.js) and the India
+// RRG universe (rrg/indiaUniverse.js), plus SectorIndices.jsx for the headline
+// and benchmark keys it still holds. Read from those files rather than copied,
+// so the thrust scorer measures exactly the charts the lime bars appear on,
+// and indexVolume.test.js holds every one of them to a name the archive knows.
+// When the page's rows moved out of SectorIndices.jsx this list had to follow
+// them, or the scorer's universe fell from 31 indices to 12 without a word.
+const APP_INDEX_SOURCES = [
+  'server.js',
+  'rrg/indiaUniverse.js',
+  '../frontend/src/lib/indiaIndicesList.js',
+  '../frontend/src/pages/SectorIndices.jsx',
+];
 function appIndexKeys(root = __dirname) {
   const src = APP_INDEX_SOURCES.map(f => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } }).join('\n');
   return [...new Set((src.match(/"NSE:NIFTY[^"]*"/g) || []).map(k => k.slice(1, -1)))];
