@@ -8,9 +8,13 @@
 //
 // This runs the same snapshot as a step in the Market Data Sync workflow,
 // right after the Bhavcopy scraper, so day D's snapshot is written the evening
-// D's prices land, whether or not the laptop is awake. The gateway's job is
-// unchanged and becomes the fallback: completion is decided by the table, so
-// whichever runs second finds the day done and does nothing.
+// D's prices land, whether or not the laptop is awake. Completion is decided by
+// the table, so whichever of this and the gateway's job runs second finds the
+// day done and does nothing. Since GitHub started running this workflow after
+// the next session had opened (9, 10 and 14 Dec 2026 were refused here), the
+// gateway also fetches bhavcopy itself (runArchiveSync in dailyJobs.js) and is
+// usually first on an evening the laptop is awake; this step covers the
+// evenings it is not.
 //
 // Inputs match what the gateway uses when it runs the morning after (D+1):
 // `to` is D, `from` is 30 days before D+1. Only Supabase is read — the engine

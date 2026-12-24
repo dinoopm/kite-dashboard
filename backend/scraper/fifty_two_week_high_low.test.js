@@ -1,6 +1,6 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { datesToFetch, syncDates, parseFiftyTwoWeekCsv, ddmmyyyy } = require('./fifty_two_week_high_low');
+const { datesToFetch, syncDates, catchUp, parseFiftyTwoWeekCsv, ddmmyyyy } = require('./fifty_two_week_high_low');
 
 const noSleep = async () => {};
 const quiet = () => {};
@@ -87,6 +87,49 @@ describe('syncDates', () => {
     await syncDates(['a', 'b', 'c'], { fetchCsv: async () => 'x', store: async () => 1, sleep: async (ms) => { waits.push(ms); }, log: quiet });
     assert.equal(waits.length, 2);
     assert.ok(waits.every(ms => ms >= 2000), 'archive rate limit: ~2 s apart');
+  });
+});
+
+// What the workflow step and the gateway (dailyJobs.runArchiveSync) both run.
+describe('catchUp', () => {
+  const drive = (newest, now, answers) => {
+    const asked = [];
+    const stored = [];
+    return catchUp({
+      newest, now,
+      fetchCsv: async (d) => { asked.push(d); const a = answers[d]; if (typeof a === 'number') throw httpError(a); if (a === undefined) throw httpError(404); return a; },
+      store: async (d) => { stored.push(d); return 1; },
+      sleep: noSleep, log: quiet,
+    }).then(r => ({ ...r, asked, storedCalls: stored }));
+  };
+
+  // Run 49523845109 (the 14 Dec slot) started 16:26 IST on 15 Dec: both files
+  // were out, and it asked for both, oldest first.
+  test('a late run asks for every file after the newest stored, oldest first', async () => {
+    const r = await drive('2026-12-11', new Date('2026-12-15T10:56:52Z'), { '2026-12-14': 'a', '2026-12-15': 'b' });
+    assert.deepEqual(r.dates, ['2026-12-14', '2026-12-15']);
+    assert.deepEqual(r.storedCalls, ['2026-12-14', '2026-12-15']);
+    assert.equal(r.newest, '2026-12-11');
+    assert.equal(r.error, null);
+  });
+
+  // The gateway on the evening of 14 Dec, where the scheduled run should have been.
+  test('on the evening of a session it asks for that session\'s file only', async () => {
+    const r = await drive('2026-12-11', new Date('2026-12-14T13:30:00Z'), { '2026-12-14': 'a' });
+    assert.deepEqual(r.asked, ['2026-12-14']);
+    assert.deepEqual(r.stored, ['2026-12-14']);
+  });
+
+  test('up to date asks NSE for nothing', async () => {
+    const r = await drive('2026-12-14', new Date('2026-12-14T13:30:00Z'), {});
+    assert.deepEqual(r.asked, []);
+  });
+
+  test('a 403 stops the walk and is returned, not thrown', async () => {
+    const r = await drive('2026-12-08', new Date('2026-12-10T13:30:00Z'), { '2026-12-09': 403, '2026-12-10': 'b' });
+    assert.deepEqual(r.asked, ['2026-12-09']);
+    assert.equal(r.stoppedAt, '2026-12-09');
+    assert.match(r.error, /403/);
   });
 });
 

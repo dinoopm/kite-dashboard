@@ -1,10 +1,19 @@
 name: Market Data Sync
 
+# Started by Supabase pg_cron at 19:00 and 20:00 IST on weekdays (13:30 and
+# 14:30 UTC), through workflow_dispatch — see backend/marketSyncDispatch.js and
+# backend/migrate_market_sync_dispatch.js. Also runnable by hand from the
+# Actions tab.
+#
+# There is deliberately no `schedule:` here. GitHub started this workflow's
+# scheduled runs ever later, ~3.5 h after the slot in September and 11-21 h by
+# December 2026, usually inside the next session, where the snapshot and
+# live-analysis steps must refuse: snapshots for 8, 9, 10 and 14 Dec were lost
+# that way. Dispatched runs on 15 Dec started within a second of 19:00 and
+# 20:00 IST. A schedule kept "as a fallback" would only add a run the next
+# morning that goes red with nothing to save.
 on:
-  schedule:
-    # Run at 13:30 UTC (7:00 PM IST) and 14:30 UTC (8:00 PM IST) Monday-Friday
-    - cron: '30 13,14 * * 1-5'
-  workflow_dispatch: # Allow manual triggering from the GitHub Actions UI
+  workflow_dispatch:
 
 jobs:
   sync:
@@ -97,9 +106,11 @@ jobs:
       # has landed — here, so it no longer depends on the laptop being awake.
       # On 2026-11-20 the laptop slept all day, the 19 Nov snapshot was never
       # written, and it could not be afterwards: a snapshot taken once the next
-      # session has traded is not evidence recorded before the outcome. The
-      # gateway's own job still runs and finds the day done (completion is
-      # decided by the table), so it only acts if this step did not.
+      # session has traded is not evidence recorded before the outcome.
+      # Completion is decided by the table, so this and the gateway's job never
+      # both write a day. If this run is ever not started on time (pg_cron or
+      # its token failing), the gateway fetches bhavcopy itself and can still
+      # write the snapshot that evening (runArchiveSync in dailyJobs.js).
       - name: Snapshot Indian quant picks
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:

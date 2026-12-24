@@ -324,6 +324,77 @@ async function runFiiDiiSync(now = new Date()) {
   return { synced: row.trade_date, was: tableLast };
 }
 
+// NSE archive files: the gateway's catch-up for the Market Data Sync workflow.
+//
+// The picks snapshot for session D needs D's bhavcopy and D's 52-week file, and
+// until 2026-12-15 only that workflow fetched either — so the snapshot job here,
+// laptop awake or not, waited on GitHub. GitHub's scheduler is not just late but
+// getting later, for every workflow in this repo alike: the 19:00 IST slot
+// started around 22:30 IST in September, between 01:00 and 04:30 IST the next
+// day in November, and from 2026-12-10 after the next session had opened
+// (09:54 IST, 12:13 IST, and for 14 Dec, 16:26 IST on the 15th). Each of those
+// runs refused its snapshot, correctly, and with 8 Dec's run met by NSE 403s at
+// 05:43 IST, snapshots for 8, 9, 10 and 14 Dec are lost (ACKNOWLEDGED_GAPS).
+//
+// So the gateway fetches both files itself, with the workflow's own code —
+// catchUpTable in each scraper: the same forward walk from the newest stored
+// file, the same URLs, parse and upsert — just before the snapshot job, so a
+// laptop awake on the evening of D writes D's snapshot that evening whatever
+// GitHub does. Whichever of the two lands a file first wins; the other finds
+// the table current and asks NSE for nothing.
+//
+// Due when either table is behind the newest session NSE could have posted
+// (18:00 IST on a weekday, as for FII/DII). A holiday, or a bhavcopy not out
+// yet, answers 404 and leaves the table where it was; after such a pass it
+// waits an hour before asking again rather than asking every tick. NSE can
+// serve the previous session's bhavcopy under a holiday's URL, so whether a
+// table advanced is read back from the table, not from what the walk fetched.
+const ARCHIVE_RECHECK_MS = 60 * 60 * 1000;
+// Bhavcopy first: everything else is measured against it, and a throttled
+// archive (403) stops the pass before the second file, not after.
+const ARCHIVE_TABLES = [
+  { table: 'nse_bhavcopy', label: 'bhavcopy', scraper: () => require('./scraper/bhavcopy') },
+  { table: 'nse_52_week_high_low', label: '52-week', scraper: () => require('./scraper/fifty_two_week_high_low') },
+];
+
+function archiveSyncDue(now = new Date(), newest = {}, lastCheck = null) {
+  const target = require('./indiaMoneyFlow').newestPostableSession(now);
+  const behind = ARCHIVE_TABLES.map(a => a.table).filter(t => !newest[t] || newest[t] < target);
+  if (!behind.length) return { due: false, target, behind, reason: `both at ${target}, the newest session NSE could have posted, or later` };
+  if (lastCheck && lastCheck.target === target && now.getTime() - lastCheck.at < ARCHIVE_RECHECK_MS) {
+    return { due: false, target, behind, reason: `NSE had no ${target} file for ${behind.join(', ')} within the hour` };
+  }
+  return { due: true, target, behind };
+}
+const archiveState = { lastCheck: null };
+
+async function readArchiveNewest(read) {
+  const out = {};
+  for (const { table } of ARCHIVE_TABLES) out[table] = await read(table, 'trade_date');
+  return out;
+}
+
+// `read`, `scrapers` and `state` are injectable for the tests only.
+async function runArchiveSync({ now = new Date(), read = latestDate, scrapers = null, state = archiveState, log = console.log } = {}) {
+  const before = await readArchiveNewest(read);
+  const decision = archiveSyncDue(now, before, state.lastCheck);
+  if (!decision.due) return { skipped: decision.reason };
+  for (const a of ARCHIVE_TABLES.filter(x => decision.behind.includes(x.table))) {
+    const r = await (scrapers ? scrapers[a.table] : a.scraper()).catchUpTable(supabase, { now, log });
+    // One attempt per tick, as for FII/DII: the next tick is the retry, and a
+    // stopped walk has to reach the status page rather than be absorbed here.
+    if (r.error) throw new Error(`${a.label} stopped at ${r.stoppedAt}: ${r.error}${r.stored.length ? ` (stored ${r.stored.join(', ')} first)` : ''}`);
+  }
+  const after = await readArchiveNewest(read);
+  const moved = ARCHIVE_TABLES.filter(a => after[a.table] !== before[a.table])
+    .map(a => `${a.label} ${before[a.table] || 'none'}→${after[a.table]}`);
+  const still = ARCHIVE_TABLES.filter(a => !after[a.table] || after[a.table] < decision.target).map(a => a.label);
+  state.lastCheck = still.length ? { at: now.getTime(), target: decision.target } : null;
+  const waiting = `no ${decision.target} ${still.join(' or ')} file from NSE yet (not published, or a holiday)`;
+  if (moved.length) return { synced: moved.join(', '), ...(still.length ? { deferred: waiting } : {}) };
+  return { skipped: waiting };
+}
+
 // RRG rotation recording (rrg/rotation.js → signals/record.recordRrgEntries).
 //
 // Weekly, not daily: a quadrant entry is a fact about a completed week. The
@@ -394,7 +465,7 @@ function jobSummary(v) {
   if (!v || typeof v !== 'object') return null;
   if (v.skipped) return `skipped: ${v.skipped}`;
   const bits = [];
-  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred']) {
+  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred', 'lastDispatch']) {
     if (v[k] != null) bits.push(`${k} ${v[k]}`);
   }
   return bits.join(', ') || 'ran';
@@ -432,7 +503,7 @@ async function runDailyJobs({ force = false, privateOnly = false } = {}) {
 }
 
 async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
-  const out = { ranAt: new Date().toISOString(), fiiDii: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
+  const out = { ranAt: new Date().toISOString(), fiiDii: null, archives: null, dispatch: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
 
   // Trades first, and on EVERY tick rather than once a day. Kite exposes only
   // the CURRENT day's fills, so a day this does not run is a day whose trades
@@ -463,6 +534,26 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   } catch (err) {
     out.fiiDii = { error: err.message };
     console.warn('[daily] FII/DII catch-up failed (will retry next tick):', err.message);
+  }
+
+  // Before the picks snapshot, which needs both files. See archiveSyncDue.
+  try {
+    out.archives = await runArchiveSync();
+    if (out.archives.synced) console.log(`[daily] NSE archives: ${out.archives.synced}`);
+  } catch (err) {
+    out.archives = { error: err.message };
+    console.warn('[daily] NSE archive catch-up failed (will retry next tick):', err.message);
+  }
+
+  // Is Supabase's pg_cron still starting the Market Data Sync workflow? One
+  // rpc; a failure here is the token or the job, not the market data, and it
+  // goes red so the next evening is not lost the way 8-14 Dec were. See
+  // marketSyncDispatch.js.
+  try {
+    out.dispatch = await require('./marketSyncDispatch').checkDispatch({ supabase });
+  } catch (err) {
+    out.dispatch = { error: err.message };
+    console.warn('[daily] Market Data Sync dispatch check:', err.message);
   }
 
   try {
@@ -746,4 +837,4 @@ function startDailyJobs(options = {}) {
   return () => { clearTimeout(first); clearInterval(timer); };
 }
 
-module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, picksWindow, snapshotWriteProblem, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, fiiDiiSyncDue, runFiiDiiSync, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };
+module.exports = { startDailyJobs, runDailyJobs, runOnce, registerTradeSync, registerStopProposals, registerMacroCachePrime, picksSnapshotDue, snapshotIsDue, picksWindow, snapshotWriteProblem, isoMinus, usSnapshotDue, runUsPickSnapshot, macroRecordDue, regimeRecordDue, indiaFlowRecordDue, fiiDiiSyncDue, runFiiDiiSync, archiveSyncDue, runArchiveSync, rrgRecordDue, jobSummary, logOutcomes, TICK_MS };

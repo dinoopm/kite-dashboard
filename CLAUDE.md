@@ -126,6 +126,13 @@ using *today's* surveillance list and revised feeds, so it flatters. Where it an
   flag set before the write succeeded, which is why `stock_pick_snapshots` is
   missing 2026-07-16 and 07-17. Those days cannot be recovered — a snapshot
   reconstructed after the fact is not the same evidence.
+- GitHub's own `schedule:` for the Market Data Sync workflow drifted to 11–21 h
+  late by December 2026, often past the next session's open, when the snapshot
+  and live-analysis steps must refuse. It was removed; Supabase pg_cron starts it
+  (`migrate_market_sync_dispatch.js`; the gateway's `dispatch` job reads
+  pg_cron's run log, so an expired token goes red that evening). The gateway
+  also fetches bhavcopy and the 52-week file itself (`runArchiveSync` in
+  `dailyJobs.js`), so a snapshot never waits on GitHub while the laptop is awake.
 - A gap nobody can ever fix is declared in `ACKNOWLEDGED_GAPS` (`dataHealth.js`)
   with its cause, so the integrity banner stops nagging about it and stays
   credible for gaps that *are* actionable. Declaring one is a claim that the cause

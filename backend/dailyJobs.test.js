@@ -244,3 +244,111 @@ describe('fiiDiiSyncDue', () => {
     assert.equal(fiiDiiSyncDue(new Date('2026-12-02T09:30:00Z'), null).due, true);
   });
 });
+
+describe('archiveSyncDue', () => {
+  const { archiveSyncDue } = require('./dailyJobs');
+  const at = (bhav, fiftyTwo) => ({ nse_bhavcopy: bhav, nse_52_week_high_low: fiftyTwo });
+  // Mon 14 Dec 2026. GitHub started this slot at 16:26 IST on the 15th; the
+  // gateway is the one that can be on time.
+  test('the evening of a session makes both files due', () => {
+    const d = archiveSyncDue(new Date('2026-12-14T13:30:00Z'), at('2026-12-11', '2026-12-11'));
+    assert.deepEqual([d.due, d.target, d.behind], [true, '2026-12-14', ['nse_bhavcopy', 'nse_52_week_high_low']]);
+  });
+  test('before 18:00 IST the previous session is the newest NSE could have posted', () => {
+    assert.equal(archiveSyncDue(new Date('2026-12-14T12:29:00Z'), at('2026-12-11', '2026-12-11')).due, false, '17:59 IST Monday');
+    assert.equal(archiveSyncDue(new Date('2026-12-12T09:00:00Z'), at('2026-12-11', '2026-12-11')).due, false, 'Saturday');
+  });
+  test('only the table that is behind is due', () => {
+    const d = archiveSyncDue(new Date('2026-12-14T13:30:00Z'), at('2026-12-11', '2026-12-14'));
+    assert.deepEqual([d.due, d.behind], [true, ['nse_bhavcopy']]);
+  });
+  // The 52-week file for D is published the morning of D, so a late run can
+  // leave it a session ahead of bhavcopy. Ahead is not behind.
+  test('a 52-week file ahead of bhavcopy is not due', () => {
+    assert.equal(archiveSyncDue(new Date('2026-12-15T06:30:00Z'), at('2026-12-14', '2026-12-15')).due, false);
+  });
+  test('after a pass that found nothing new, waits an hour', () => {
+    const last = { at: Date.parse('2026-12-14T12:30:00Z'), target: '2026-12-14' };
+    assert.equal(archiveSyncDue(new Date('2026-12-14T13:00:00Z'), at('2026-12-11', '2026-12-14'), last).due, false);
+    assert.equal(archiveSyncDue(new Date('2026-12-14T13:30:00Z'), at('2026-12-11', '2026-12-14'), last).due, true);
+    // A new target is a new question, whatever the clock says.
+    assert.equal(archiveSyncDue(new Date('2026-12-15T12:30:00Z'), at('2026-12-11', '2026-12-14'), { ...last, at: Date.parse('2026-12-15T12:20:00Z') }).due, true);
+  });
+  test('empty tables are due', () => {
+    assert.equal(archiveSyncDue(new Date('2026-12-14T13:30:00Z'), at(null, null)).due, true);
+  });
+});
+
+describe('runArchiveSync', () => {
+  const { runArchiveSync } = require('./dailyJobs');
+  // A fake table per file and a fake scraper per table. `walks[table]` is what
+  // that scraper's catchUpTable does: the dates its walk reports storing, the
+  // date the table actually ends up at, and an error if it stopped.
+  const rig = (tables, walks) => {
+    const calls = [];
+    const scraper = (table) => ({
+      catchUpTable: async () => {
+        calls.push(table);
+        const w = walks[table] || { stored: [] };
+        if (w.landsAt) tables[table] = w.landsAt;
+        return { stored: w.stored || [], missing: [], stoppedAt: w.stoppedAt || null, error: w.error || null };
+      },
+    });
+    return {
+      calls,
+      run: (now, state) => runArchiveSync({
+        now: new Date(now), state, log: () => {},
+        read: async (table) => tables[table],
+        scrapers: { nse_bhavcopy: scraper('nse_bhavcopy'), nse_52_week_high_low: scraper('nse_52_week_high_low') },
+      }),
+    };
+  };
+
+  test('the 14 Dec evening: both files land, and the snapshot after it can run', async () => {
+    const tables = { nse_bhavcopy: '2026-12-11', nse_52_week_high_low: '2026-12-11' };
+    const state = { lastCheck: null };
+    const r = await rig(tables, {
+      nse_bhavcopy: { stored: ['2026-12-14'], landsAt: '2026-12-14' },
+      nse_52_week_high_low: { stored: ['2026-12-14'], landsAt: '2026-12-14' },
+    }).run('2026-12-14T13:30:00Z', state);
+    assert.deepEqual(r, { synced: 'bhavcopy 2026-12-11→2026-12-14, 52-week 2026-12-11→2026-12-14' });
+    assert.equal(state.lastCheck, null);
+  });
+
+  test('a bhavcopy not out yet: stores what is, then waits an hour', async () => {
+    const tables = { nse_bhavcopy: '2026-12-11', nse_52_week_high_low: '2026-12-11' };
+    const state = { lastCheck: null };
+    const { run, calls } = rig(tables, { nse_52_week_high_low: { stored: ['2026-12-14'], landsAt: '2026-12-14' } });
+    const r = await run('2026-12-14T12:30:00Z', state);
+    assert.equal(r.synced, '52-week 2026-12-11→2026-12-14');
+    assert.match(r.deferred, /no 2026-12-14 bhavcopy file/);
+    assert.equal(state.lastCheck.target, '2026-12-14');
+    const again = await run('2026-12-14T13:00:00Z', state);
+    assert.match(again.skipped, /within the hour/);
+    assert.deepEqual(calls, ['nse_bhavcopy', 'nse_52_week_high_low'], 'nobody asked NSE on the second tick');
+  });
+
+  // NSE can serve the previous session's bhavcopy under a holiday's URL. The
+  // walk reports the date it asked for as stored; the table has not moved.
+  test('a holiday URL serving the previous file is not progress', async () => {
+    const tables = { nse_bhavcopy: '2026-12-24', nse_52_week_high_low: '2026-12-24' };
+    const state = { lastCheck: null };
+    const r = await rig(tables, { nse_bhavcopy: { stored: ['2026-12-25'] } }).run('2026-12-25T13:30:00Z', state);
+    assert.match(r.skipped, /no 2026-12-25 bhavcopy or 52-week file/);
+    assert.equal(state.lastCheck.target, '2026-12-25');
+  });
+
+  test('a throttled archive fails the job and never reaches the second file', async () => {
+    const tables = { nse_bhavcopy: '2026-12-08', nse_52_week_high_low: '2026-12-08' };
+    const { run, calls } = rig(tables, { nse_bhavcopy: { stoppedAt: '2026-12-09', error: 'HTTP 403 (archive throttling)' } });
+    await assert.rejects(run('2026-12-09T13:30:00Z', { lastCheck: null }), /bhavcopy stopped at 2026-12-09: HTTP 403/);
+    assert.deepEqual(calls, ['nse_bhavcopy']);
+  });
+
+  test('nothing behind asks no scraper', async () => {
+    const tables = { nse_bhavcopy: '2026-12-14', nse_52_week_high_low: '2026-12-15' };
+    const { run, calls } = rig(tables, {});
+    assert.match((await run('2026-12-15T06:00:00Z', { lastCheck: null })).skipped, /both at 2026-12-14/);
+    assert.deepEqual(calls, []);
+  });
+});

@@ -32,6 +32,8 @@ const HOUR = 3600 * 1000;
 // including "skipped: not due". The gateway ticks every 30 minutes.
 const JOBS = {
   fiiDii:         { label: 'FII / DII flows catch-up',    quietHours: 6 },
+  archives:       { label: 'Bhavcopy / 52-week catch-up', quietHours: 6 },
+  dispatch:       { label: 'Market Data Sync dispatch',   quietHours: 6 },
   picks:          { label: 'Indian picks snapshot',       quietHours: 6 },
   emissions:      { label: 'Indian signal recording',     quietHours: 6 },
   universeBaseline: { label: 'Indian stock-universe baseline', quietHours: 6 },
