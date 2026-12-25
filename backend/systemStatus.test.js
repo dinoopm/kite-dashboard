@@ -162,9 +162,36 @@ test('fetchWorkflows keeps the latest completed run per workflow and reads faile
     const key = url.replace('https://api.github.com/repos/o/r', '');
     return { ok: true, json: async () => pages[key] };
   };
+  pages['/actions/runs?per_page=40&event=workflow_dispatch&branch=main'] = { workflow_runs: [] };
   const r = await fetchWorkflows('o/r', { fetchImpl });
   assert.deepEqual(r.runs.map(w => [w.name, w.conclusion, w.failedSteps]), [['Macro Data Sync', 'success', []], ['Market Data Sync', 'failure', ['Run FII/DII Scraper']]]);
   assert.equal((await fetchWorkflows(null)).error, 'no GitHub remote configured');
+});
+
+// Market Data Sync has had no schedule of its own since 15 Dec 2026: pg_cron
+// dispatches it. Reading scheduled runs only froze its row on that morning's
+// failure, red for ten days over seventeen good runs, and would have hidden a
+// real failure just as well.
+describe('workflows started by workflow_dispatch', () => {
+  const run = (id, conclusion, created_at) => ({ id, name: 'Market Data Sync', path: 'm.yml', status: 'completed', conclusion, created_at });
+  const latest = async (scheduled, dispatched) => {
+    const fetchImpl = async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/jobs')) return { ok: true, json: async () => ({ jobs: [] }) };
+      return { ok: true, json: async () => ({ workflow_runs: u.searchParams.get('event') === 'schedule' ? scheduled : dispatched }) };
+    };
+    return (await fetchWorkflows('o/r', { fetchImpl })).runs.map(w => [w.name, w.conclusion]);
+  };
+  const early = '2026-12-15T10:56:09Z', late = '2026-12-24T14:30:01Z';
+  test('a newer dispatched success clears an old scheduled failure', async () => {
+    assert.deepEqual(await latest([run(1, 'failure', early)], [run(2, 'success', late)]), [['Market Data Sync', 'success']]);
+  });
+  test('a newer dispatched failure is reported over an old scheduled success', async () => {
+    assert.deepEqual(await latest([run(1, 'success', early)], [run(2, 'failure', late)]), [['Market Data Sync', 'failure']]);
+  });
+  test('an older dispatched run does not replace a newer scheduled one', async () => {
+    assert.deepEqual(await latest([run(2, 'failure', late)], [run(1, 'success', early)]), [['Market Data Sync', 'failure']]);
+  });
 });
 
 describe('backup checks', () => {
@@ -194,5 +221,105 @@ describe('backup checks', () => {
     const mixed = find(evaluate(bk({ lastRunAt: iso(3), tables: t(20), lastFailed: ['trade_log', 'fii'], lastInterrupted: ['trade_log'] }), NOW), 'backup-public');
     assert.equal(mixed.state, 'fail');
     assert.match(mixed.summary, /1 table\(s\) not copied — fii\./);
+  });
+});
+
+// 9 Dec 2026: StockAnalysis reshaped its holdings payload and the parser read
+// nothing from any fund it serves. Eleven US drilldowns broke at once — some
+// showed an error, the rest quietly showed ten curated names — and /status
+// stayed green, because the only trace was a console.warn per fund. What the
+// check has to tell apart is one fund's fetch blipping (a warning at most)
+// from a source returning nothing for every fund it is asked for (a failure).
+describe('ETF holdings sources', () => {
+  const min = (m) => new Date(NOW - m * 60 * 1000).toISOString();
+  const good = (m, count = 25) => ({ ok: true, at: min(m), count });
+  const bad = (m, error = 'StockAnalysis returned the UFO holdings page, but no holdings could be read from it') => ({ ok: false, at: min(m), error });
+  const source = (funds, lastOk = null) => ({ name: 'holdings-stockanalysis', label: 'StockAnalysis', funds,
+    lastOkAt: lastOk && min(lastOk[1]), lastOkFund: lastOk && lastOk[0] });
+  const check = (rec) => {
+    const i = healthy();
+    if (rec) i.outcomes['holdings-stockanalysis'] = rec;
+    const r = evaluate(i, NOW);
+    return { c: find(r, 'holdings-stockanalysis'), ok: r.ok };
+  };
+
+  test('every known source is listed, and one never fetched from is unknown, not ok', () => {
+    const r = evaluate(healthy(), NOW);
+    for (const key of ['stockanalysis', 'ssga', 'defiance', 'firsttrust', 'globalx']) assert.ok(find(r, `holdings-${key}`), key);
+    assert.equal(find(r, 'holdings-stockanalysis').state, 'unknown');
+    assert.equal(r.ok, true);
+  });
+
+  test('a source whose latest fetch for each fund worked is ok, with when it last answered', () => {
+    const { c } = check(source({ SMH: good(30), GDX: good(90, 22) }, ['SMH', 30]));
+    assert.equal(c.state, 'ok');
+    assert.match(c.summary, /2 of 2 fund/);
+    assert.match(c.summary, /30 min ago \(SMH\)/);
+  });
+
+  // The 9 Dec shape: two different funds come back empty after the source
+  // last worked. A retry cannot fix a parser that reads nothing.
+  test('two funds failing since the source last returned holdings is a failure and raises the banner', () => {
+    const { c, ok } = check(source({ SMH: good(26 * 60), UFO: bad(40), ITA: bad(12, 'StockAnalysis returned the ITA holdings page, but no holdings could be read from it') }, ['SMH', 26 * 60]));
+    assert.equal(c.state, 'fail');
+    assert.equal(ok, false);
+    assert.match(c.summary, /2 funds/);
+    assert.match(c.summary, /ITA, UFO/);           // newest first
+    assert.match(c.summary, /ITA holdings page/);  // the latest error, verbatim
+    assert.match(c.summary, /26 h ago \(SMH\)/);
+    assert.equal(c.since, min(40));
+    assert.match(c.action, /backend\/etfHoldings\.js/);
+  });
+
+  test('a source that has never returned holdings fails once two funds have come back empty', () => {
+    const { c } = check(source({ UFO: bad(40), REMX: bad(5) }));
+    assert.equal(c.state, 'fail');
+    assert.match(c.summary, /not returned holdings for any fund/);
+  });
+
+  // One fund is not the source. It may be the fund (a renamed ticker, a page
+  // that 404s) or one dropped connection; either way, nothing else is lost.
+  test('one fund failing since the source last worked is a warning, not a banner', () => {
+    const { c, ok } = check(source({ SMH: good(300), UFO: bad(10) }, ['SMH', 300]));
+    assert.equal(c.state, 'warn');
+    assert.equal(ok, true);
+    assert.match(c.summary, /UFO/);
+    assert.match(c.summary, /second fund/);
+  });
+
+  test('a failure followed by the source working for another fund is a warning about that fund only', () => {
+    const { c } = check(source({ UFO: bad(120), SMH: good(30) }, ['SMH', 30]));
+    assert.equal(c.state, 'warn');
+    assert.match(c.summary, /UFO/);
+    assert.match(c.summary, /answered for other funds since/);
+  });
+
+  // A burst (several funds fetched at once) finishes successes first and
+  // timeouts last, 12 seconds later. Those timeouts happen "after the last
+  // success" by the clock, but they are blips inside a burst that worked.
+  test('failures finishing seconds after a success in the same burst do not count as the source failing', () => {
+    const sec = (s) => new Date(NOW - 60 * 60 * 1000 + s * 1000).toISOString();
+    const rec = source({ SMH: { ok: true, at: sec(0), count: 25 }, UFO: { ok: false, at: sec(12), error: 'the holdings source did not answer within 12 seconds' },
+      ITA: { ok: false, at: sec(13), error: 'the holdings source did not answer within 12 seconds' } });
+    rec.lastOkAt = sec(0); rec.lastOkFund = 'SMH';
+    assert.equal(check(rec).c.state, 'warn');
+  });
+
+  test('a fund that failed and then worked on its next fetch leaves the source ok', () => {
+    // The record keeps each fund's latest attempt, so a retry that worked replaces the failure.
+    assert.equal(check(source({ UFO: good(5), SMH: good(30) }, ['UFO', 5])).c.state, 'ok');
+  });
+
+  test('a superseded failure older than two days stops warning', () => {
+    const { c } = check(source({ UFO: bad(49 * 60), SMH: good(30) }, ['SMH', 30]));
+    assert.equal(c.state, 'ok');
+  });
+
+  // Holdings are fetched lazily, so a broken source can go days without a
+  // fetch. Only a success clears a failure: age alone never turns red to green.
+  test('a failure stays a failure however old it is, until a fetch succeeds', () => {
+    const { c } = check(source({ SMH: good(10 * 24 * 60), UFO: bad(6 * 24 * 60), ITA: bad(5 * 24 * 60) }, ['SMH', 10 * 24 * 60]));
+    assert.equal(c.state, 'fail');
+    assert.match(c.summary, /5 days ago/);
   });
 });

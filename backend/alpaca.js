@@ -25,7 +25,7 @@ const { SCREENER_FIELDS, computeScreenerRow, validateConditions, evaluateConditi
 const { computeVcpScore, computeVcpContractions } = require('./screener/vcp');
 const { getSP500, getNasdaq100 } = require('./usUniverses');
 const { hvSpike } = require('./volMath');
-const { getEtfHoldings } = require('./etfHoldings');
+const { getEtfHoldings, holdingsFailure } = require('./etfHoldings');
 const { alpacaGet, sanitizeBar, fetchBarsMulti, isConfigured, FEED, DATA_BASE, API_KEY, API_SECRET } = require('./alpacaData');
 const { barFlags } = require('./usRedFlags');
 const MIN_SCREENER_BARS = 60;
@@ -821,8 +821,9 @@ router.get('/sector-constituents/:symbol', async (req, res) => {
     // Industry/thematic ETFs → live, full holdings from the issuer (SSGA xlsx)
     // or StockAnalysis. Broad indices (SPY, VTI, …) deliberately stay mapped to
     // their sector ETFs via the curated list below, so they're excluded here.
+    let liveRaw = null; // read again below to explain an empty result
     if (LIVE_HOLDINGS_FUNDS.has(sym)) {
-      const liveRaw = await getEtfHoldings(sym).catch(() => null);
+      liveRaw = await getEtfHoldings(sym).catch(() => null);
       // Foreign lines get this far — the sources report them under their home
       // ticker — and would render as a row of dashes. Drop what cannot be
       // priced, and say how many, so a short list is explained rather than
@@ -853,7 +854,15 @@ router.get('/sector-constituents/:symbol', async (req, res) => {
     // Everything else (and the live fallback) → curated list with names.
     const list = US_CONSTITUENTS[sym];
     if (!list && LIVE_HOLDINGS_FUNDS.has(sym)) {
-      return res.status(502).json({ error: `Holdings for ${labelFor(sym)} are temporarily unavailable. Please retry.` });
+      // `reason` is shown on the page, so it has to be specific and true. The
+      // generic "please retry" sat on Space Technology (UFO) while the real
+      // cause was a StockAnalysis format change no retry could get past.
+      const why = holdingsFailure(sym)
+        || (liveRaw?.length ? `all ${liveRaw.length} holdings the source lists are non-US listings that US market data cannot price` : null);
+      return res.status(502).json({
+        error: `Holdings for ${labelFor(sym)} are unavailable${why ? `: ${why}` : ''}.`,
+        reason: why ? `${labelFor(sym)} (${sym}): ${why}.` : null,
+      });
     }
     if (!list) return res.status(404).json({ error: `No constituents defined for ${sym}` });
     const names = await Promise.all(list.map(s => fetchAssetName(s).catch(() => null)));

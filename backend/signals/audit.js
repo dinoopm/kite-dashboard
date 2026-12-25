@@ -11,8 +11,27 @@ function ruleFingerprint(family, sources) {
   return `${family}-${hash.digest('hex').slice(0, 16)}`;
 }
 
+// A source edit that cannot change a rule must not start a new rule version:
+// results under different versions are never added together, so it would cut
+// that rule's forward record in two. Each entry reads one such edit back as the
+// text the version was first computed from; everything else in the file still
+// counts.
+//
+// thresholds.ts: `export` came off its type on 2026-12-25. A type is erased
+// before the code runs and nothing imports this one, but beside module.exports
+// it made the file half ES module, and Vercel's bundler (Rolldown) crashed on
+// it: every deployment since the file was added on 2026-10-27 had failed.
+const AS_FIRST_HASHED = [
+  { file: /[\\/]riskSeverity[\\/]thresholds\.ts$/, now: /^type SeverityThresholds = /, then: 'export type SeverityThresholds = ' },
+];
+function ruleSource(file) {
+  const text = readFileSync(file, 'utf8');
+  const edit = AS_FIRST_HASHED.find(e => e.file.test(file));
+  return edit ? text.replace(edit.now, edit.then) : text;
+}
+
 function fileRuleVersion(family, files, extra = []) {
-  return ruleFingerprint(family, [...files.map(file => readFileSync(file, 'utf8')), ...extra]);
+  return ruleFingerprint(family, [...files.map(ruleSource), ...extra]);
 }
 
 function versionEmission(row, ruleVersion, inputs) {

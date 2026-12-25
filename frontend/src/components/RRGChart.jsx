@@ -3,11 +3,14 @@ import RRGCommentary from './RRGCommentary';
 import RrgTrackRecord from './RrgTrackRecord';
 import { buildRotationCommentary } from '../lib/rrgCommentary';
 
+// Colours are assigned by position and wrap. Twenty, so every index on the
+// Indian chart (rrg/indiaUniverse.js) has its own: at seventeen, the 18th–20th
+// reused Bank's, IT's and Auto's, all three visible by default.
 const RRG_COLORS = [
   '#00bcd4', '#ff6384', '#36a2eb', '#ffce56', '#4bc0c0',
   '#9966ff', '#ff9f40', '#e7e9ed', '#22c55e', '#f87171',
   '#a78bfa', '#fb923c', '#38bdf8', '#facc15', '#34d399',
-  '#f472b6', '#818cf8'
+  '#f472b6', '#818cf8', '#d4a373', '#84cc16', '#e879f9'
 ];
 
 const DEFAULT_VISIBLE_SECTORS = [

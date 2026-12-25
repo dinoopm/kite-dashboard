@@ -250,7 +250,13 @@ export default function SectorDetailPage({ market }) {
           if (!constRes.value.constituents.length) setRrgLoading(false);
         } else {
           console.warn('sector-constituents:', constRes.status === 'fulfilled' ? constRes.value?.error : constRes.reason?.message);
-          setConstituentsError('The sector’s holdings could not be loaded. Please try again.');
+          // The server sends `reason` when it knows why (source down, page it
+          // could not read, nothing US-priceable). Show that: "please try
+          // again" is wrong when a retry cannot succeed.
+          const reason = constRes.status === 'fulfilled' ? constRes.value?.reason : null;
+          setConstituentsError(reason
+            ? `The sector’s holdings are unavailable. ${reason}`
+            : 'The sector’s holdings could not be loaded. Please try again.');
           setRrgLoading(false);
         }
 

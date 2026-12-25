@@ -17,6 +17,7 @@
 // failure the caller falls back to the curated US_CONSTITUENTS stub.
 const fflate = require('fflate');
 const cheerio = require('cheerio');
+const { readOne, noteRecord } = require('./healthLog');
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
 const TTL = 24 * 60 * 60 * 1000;
@@ -261,7 +262,86 @@ function parseGlobalXPage(html) {
   return out;
 }
 
+// StockAnalysis has reshaped this payload three times. The current shape
+// (seen 2026-12-09) is positional:
+//   holdingsTable:{query:{…},data:{columns:["s","n","holdingWeight",…],
+//                                  rows:[["$GRMN","Garmin Ltd.",5.5,…],…]}}
+// The object-literal shape below matched nothing once this shipped, so every
+// StockAnalysis-only fund (UFO, ITA, REMX, ICLN, ROBO, SMH, GDX, …) resolved to
+// null at once — the ones with no curated stub showed "holdings could not be
+// loaded", the rest silently fell back to ten hand-picked names.
+//
+// The object-literal reader stays as a fallback, newest shape first: it costs
+// nothing, and a page still served in the older shape keeps resolving.
 function parseStockAnalysisPage(html) {
+  const columnar = parseStockAnalysisColumnar(html);
+  return columnar.length ? columnar : parseStockAnalysisObjects(html);
+}
+
+// Anchored on `holdingsTable:` so a related-ETFs or peer table elsewhere on
+// the page, which uses the same columns/rows shape, is never read as the
+// fund's membership. Symbol and name are found by name in `columns`, never by
+// position: the object format already swapped n,s once.
+function parseStockAnalysisColumnar(html) {
+  const anchor = html.indexOf('holdingsTable:');
+  if (anchor < 0) return [];
+  const head = /data:\{columns:(\[[^\]]*\]),rows:\[/g;
+  head.lastIndex = anchor;
+  const m = head.exec(html);
+  if (!m) return [];
+  let columns;
+  try { columns = JSON.parse(m[1]); } catch { return []; }
+  const si = columns.indexOf('s');
+  const ni = columns.indexOf('n');
+  if (si < 0 || ni < 0) return [];
+
+  const out = [];
+  const seen = new Set();
+  for (const cells of scanLiteralRows(html, head.lastIndex)) {
+    const raw = cells[si];
+    if (typeof raw !== 'string') continue;
+    const symbol = cleanSymbol(raw);
+    if (!symbol || seen.has(symbol)) continue;
+    seen.add(symbol);
+    const name = typeof cells[ni] === 'string' ? cells[ni].trim() : '';
+    out.push({ symbol, name: name || symbol });
+  }
+  return out;
+}
+
+// Reads `[cell,…],[cell,…]…]` starting at `pos` (just inside `rows:[`). Cells
+// are JSON strings or bare JS literals (.13, -.11, null). Strings are decoded;
+// bare literals are returned as `null` because only the string columns are
+// used. Stops at the closing bracket, or at anything it does not recognise —
+// a malformed payload yields the rows read so far, never a guess.
+function scanLiteralRows(text, pos) {
+  const rows = [];
+  const cell = /\s*("(?:\\.|[^"\\])*"|[^,\]"[{]*)\s*([,\]])/y;
+  while (pos < text.length) {
+    while (text[pos] === ',' || /\s/.test(text[pos] || '')) pos++;
+    if (text[pos] !== '[') break;          // `]` closes rows; anything else is unexpected
+    pos++;
+    const cells = [];
+    let closed = false;
+    while (true) {
+      cell.lastIndex = pos;
+      const c = cell.exec(text);
+      if (!c) break;
+      pos = cell.lastIndex;
+      if (c[1].startsWith('"')) {
+        try { cells.push(JSON.parse(c[1])); } catch { cells.push(null); }
+      } else {
+        cells.push(null);
+      }
+      if (c[2] === ']') { closed = true; break; }
+    }
+    if (!closed) break;
+    rows.push(cells);
+  }
+  return rows;
+}
+
+function parseStockAnalysisObjects(html) {
   const out = [];
   const seen = new Set();
   // Field order is not a contract: the source changed n,s into s,n. Match
@@ -300,13 +380,14 @@ function splitCsvLine(line) {
 // table, and the only full lists are semi-annual Schedule-of-Investments
 // spreadsheets, the newest dated April 2025. A four-month-old membership is not
 // an improvement on a capped current one, so UFO stays on StockAnalysis.
+// `source` is the key its health is recorded under (HOLDINGS_SOURCES below).
 const ISSUER_SOURCES = {
-  QTUM: { url: 'https://www.defianceetfs.com/qtum-full-holdings/', parse: parseDefiance },
-  CIBR: { url: 'https://www.ftportfolios.com/Retail/Etf/EtfHoldings.aspx?Ticker=CIBR', parse: parseFirstTrust },
+  QTUM: { source: 'defiance', url: 'https://www.defianceetfs.com/qtum-full-holdings/', parse: parseDefiance },
+  CIBR: { source: 'firsttrust', url: 'https://www.ftportfolios.com/Retail/Etf/EtfHoldings.aspx?Ticker=CIBR', parse: parseFirstTrust },
   // Two hops: the CSV filename carries the as-of date, so it has to be read off
   // the fund page rather than constructed.
-  URA:  { url: 'https://www.globalxetfs.com/funds/ura/', parse: parseGlobalXCsv, csvFrom: 'ura' },
-  HYDR: { url: 'https://www.globalxetfs.com/funds/hydr/', parse: parseGlobalXCsv, csvFrom: 'hydr' },
+  URA:  { source: 'globalx', url: 'https://www.globalxetfs.com/funds/ura/', parse: parseGlobalXCsv, csvFrom: 'ura' },
+  HYDR: { source: 'globalx', url: 'https://www.globalxetfs.com/funds/hydr/', parse: parseGlobalXCsv, csvFrom: 'hydr' },
 };
 
 async function fetchIssuer(sym) {
@@ -355,13 +436,71 @@ async function fetchStockAnalysis(sym) {
 
   if (!out.length) {
     const page = await fetchSource(`https://stockanalysis.com/etf/${sym.toLowerCase()}/holdings/`);
-    if (!page.ok) throw new Error(`StockAnalysis ${sym} page ${page.status}`);
+    if (!page.ok) throw new Error(`StockAnalysis answered HTTP ${page.status} for the ${sym} holdings page`);
     const html = await page.text();
     for (const row of parseStockAnalysisPage(html)) push(row.symbol, row.name);
   }
 
-  if (!out.length) throw new Error(`StockAnalysis ${sym}: no holdings`);
+  // Worded for the page, not just the log: this sentence is what a reader sees
+  // when a fund has no curated fallback. It is the case a retry cannot fix —
+  // the page arrived and this parser could not read it.
+  if (!out.length) throw new Error(`StockAnalysis returned the ${sym} holdings page, but no holdings could be read from it`);
   return out;
+}
+
+// ─── Source health, for /status ──────────────────────────────────────────────
+// On 2026-12-09 StockAnalysis reshaped its payload and this module read nothing
+// from any fund it serves. Eleven US drilldowns broke at once and /status stayed
+// green: the only trace was a console.warn per fund, in a terminal nobody reads.
+//
+// So every fetch from a source is recorded against that source, keyed by fund:
+// one file per source (healthLog's `holdings-<source>`), holding each fund's
+// latest outcome and when the source last returned anything at all. That is
+// what lets systemStatus.js tell one fund blipping (a warning at most) from a
+// source that returns nothing for every fund it is asked for (a failure).
+// A union fund records its two halves apart, so an issuer site going dark is
+// visible even while StockAnalysis keeps its page filled.
+//
+// The record is read-modify-written, and the gateway and every session worker
+// fetch holdings, so two fetches finishing in the same instant in different
+// processes can drop one fund's update. The next fetch of that fund restores
+// it; a lock would cost more than that is worth.
+const HOLDINGS_SOURCES = {
+  stockanalysis: 'StockAnalysis',
+  ssga: 'State Street (SPDR xlsx)',
+  defiance: 'Defiance (QTUM)',
+  firsttrust: 'First Trust (CIBR)',
+  globalx: 'Global X (URA, HYDR)',
+};
+
+// Shown on the sector page and on /status, so worded for a reader.
+const describeFailure = (e) => (e?.name === 'TimeoutError' ? 'the holdings source did not answer within 12 seconds' : String(e?.message || e));
+
+function noteHoldingsOutcome(source, sym, { ok, count = null, error = null }, at = new Date()) {
+  try {
+    const name = `holdings-${source}`;
+    const prev = readOne(name) || {};
+    const iso = new Date(at).toISOString();
+    const fund = ok ? { ok: true, at: iso, count } : { ok: false, at: iso, error: String(error).slice(0, 300) };
+    noteRecord(name, {
+      label: HOLDINGS_SOURCES[source] || source,
+      lastOkAt: ok ? iso : prev.lastOkAt || null,
+      lastOkFund: ok ? sym : prev.lastOkFund || null,
+      funds: { ...(prev.funds || {}), [sym]: fund },
+    });
+  } catch { /* health logging must never break the fetch it is watching */ }
+}
+
+/** Runs one source's fetch for one fund and records how it went. Rethrows. */
+async function fromSource(source, sym, fetcher) {
+  try {
+    const out = await fetcher(sym);
+    noteHoldingsOutcome(source, sym, { ok: true, count: out.length });
+    return out;
+  } catch (e) {
+    noteHoldingsOutcome(source, sym, { ok: false, error: describeFailure(e) });
+    throw e;
+  }
 }
 
 /**
@@ -388,12 +527,14 @@ async function fetchStockAnalysis(sym) {
  * emptying a page.
  */
 async function fetchIssuerUnion(sym) {
+  const errors = [];
   const [issuer, fallback] = await Promise.all([
-    fetchIssuer(sym).catch(e => {
+    fromSource(ISSUER_SOURCES[sym].source, sym, fetchIssuer).catch(e => {
       console.warn(`[etfHoldings] ${sym} issuer fetch failed (${e.message}); using StockAnalysis alone`);
+      errors.push(`the issuer site failed (${e.message})`);
       return [];
     }),
-    fetchStockAnalysis(sym).catch(() => []),
+    fromSource('stockanalysis', sym, fetchStockAnalysis).catch(e => { errors.push(e.message); return []; }),
   ]);
   const out = [...issuer];
   const seen = new Set(issuer.map(h => h.symbol));
@@ -402,9 +543,14 @@ async function fetchIssuerUnion(sym) {
     seen.add(h.symbol);
     out.push(h);
   }
-  if (!out.length) throw new Error(`${sym}: no holdings from either source`);
+  if (!out.length) throw new Error(errors.length ? errors.join('; ') : `neither source listed any holdings for ${sym}`);
   return out;
 }
+
+// Why the last fetch for a fund failed, kept so the route can tell the page
+// something truer than "please try again". Cleared on the next success.
+const lastFailure = {}; // sym -> message
+const holdingsFailure = (symbol) => lastFailure[symbol.toUpperCase()] || null;
 
 // Returns [{ symbol, name }] for the ETF, or null if it can't be resolved.
 async function getEtfHoldings(symbol) {
@@ -417,16 +563,18 @@ async function getEtfHoldings(symbol) {
     try {
       let data;
       if (SSGA_FUNDS.has(sym)) {
-        data = await fetchSSGA(sym);
+        data = await fromSource('ssga', sym, fetchSSGA);
       } else if (ISSUER_SOURCES[sym]) {
         data = await fetchIssuerUnion(sym);
       } else {
-        data = await fetchStockAnalysis(sym);
+        data = await fromSource('stockanalysis', sym, fetchStockAnalysis);
       }
       cache[sym] = { data, ts: Date.now() };
+      delete lastFailure[sym];
       return data;
     } catch (e) {
       console.warn(`[etfHoldings] ${sym} failed: ${e.message}`);
+      lastFailure[sym] = describeFailure(e);
       return hit ? hit.data : null; // stale beats nothing
     } finally {
       delete inflight[sym];
@@ -437,6 +585,8 @@ async function getEtfHoldings(symbol) {
 
 module.exports = {
   getEtfHoldings,
+  holdingsFailure,
+  HOLDINGS_SOURCES,
   // Exported for tests: the parsers are pure, so they are checked against
   // trimmed real responses rather than by hitting five fund websites.
   parseDefiance, parseFirstTrust, parseGlobalXCsv, parseGlobalXPage, parseStockAnalysisPage,

@@ -3478,14 +3478,9 @@ app.get('/api/historical-full/:token', async (req, res) => {
 
 // ─── Relative Rotation Graph (RRG) ────────────────────────────
 // Sector index keys and their tokens are resolved at runtime from the quotes cache.
-const RRG_SECTOR_KEYS = [
-  "NSE:NIFTY BANK", "NSE:NIFTY IT", "NSE:NIFTY AUTO", "NSE:NIFTY PHARMA",
-  "NSE:NIFTY FMCG", "NSE:NIFTY REALTY", "NSE:NIFTY PSU BANK", "NSE:NIFTY METAL",
-  "NSE:NIFTY INFRA", "NSE:NIFTY ENERGY", "NSE:NIFTY FIN SERVICE",
-  "NSE:NIFTY PVT BANK", "NSE:NIFTY CONSR DURBL", "NSE:NIFTY HEALTHCARE",
-  "NSE:NIFTY MEDIA", "NSE:NIFTY COMMODITIES", "NSE:NIFTY CHEMICALS", "NSE:NIFTY OIL AND GAS",
-  "NSE:NIFTY IND DEFENCE"
-];
+// The list itself, with each index's display name, lives in rrg/indiaUniverse.js
+// where a frontend test can hold the Indices page's rows to it.
+const { INDIA_RRG_KEYS: RRG_SECTOR_KEYS, INDIA_RRG_NAMES: RRG_SECTOR_NAMES } = require('./rrg/indiaUniverse');
 
 // Broad-market + commodity rows the Indices Performance table renders that are
 // NOT RRG sectors. Prewarmed alongside the sectors so every tab opens warm.
@@ -3495,28 +3490,6 @@ const INDEX_BROAD_COMMODITY_KEYS = [
   "BSE:SENSEX",
   "NSE:GOLDBEES", "NSE:SILVERBEES", "NSE:HINDZINC", "NSE:HINDCOPPER",
 ];
-
-const RRG_SECTOR_NAMES = {
-  "NSE:NIFTY BANK": "NIFTY BANK",
-  "NSE:NIFTY IT": "NIFTY IT",
-  "NSE:NIFTY AUTO": "NIFTY AUTO",
-  "NSE:NIFTY PHARMA": "NIFTY PHARMA",
-  "NSE:NIFTY FMCG": "NIFTY FMCG",
-  "NSE:NIFTY REALTY": "NIFTY REALTY",
-  "NSE:NIFTY PSU BANK": "NIFTY PSU BANK",
-  "NSE:NIFTY METAL": "NIFTY METAL",
-  "NSE:NIFTY INFRA": "NIFTY INFRA",
-  "NSE:NIFTY ENERGY": "NIFTY ENERGY",
-  "NSE:NIFTY FIN SERVICE": "NIFTY FIN SERVICE",
-  "NSE:NIFTY PVT BANK": "NIFTY PRIVATE BANK",
-  "NSE:NIFTY CONSR DURBL": "NIFTY CONSUMER DURABLES",
-  "NSE:NIFTY HEALTHCARE": "NIFTY HEALTHCARE",
-  "NSE:NIFTY MEDIA": "NIFTY MEDIA",
-  "NSE:NIFTY COMMODITIES": "NIFTY COMMODITIES",
-  "NSE:NIFTY CHEMICALS": "NIFTY CHEMICALS",
-  "NSE:NIFTY OIL AND GAS": "NIFTY OIL AND GAS",
-  "NSE:NIFTY IND DEFENCE": "NIFTY INDIA DEFENCE"
-};
 
 // RRG maths: see rrg/series.js (rrgSeries, quadrantOf), shared by every RRG
 // route and the rotation track record.

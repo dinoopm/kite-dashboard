@@ -29,9 +29,11 @@ const IST_OFFSET_MIN = 5 * 60 + 30;
 
 // 09:00 is the start of the pre-open call auction, the first moment a number on
 // NSE's pages belongs to the new session. 16:00 is the end of the post-close
-// session; trading stops at 15:30 but the closing price is computed over the
-// last half hour and published after it, so a table read at 15:35 is not yet
-// the session's final one. The scheduled run is 19:00, comfortably clear.
+// session. Continuous trading stops at 15:30, but the closing price is not yet
+// set: since 7 Dec 2026 stocks in the closing auction take theirs from the
+// auction, 15:30–15:40, and the rest from the last half hour's VWAP, published
+// after it. So a table read at 15:35 is not the session's final one. The
+// scheduled run is 19:00, comfortably clear.
 const SESSION_LIVE_FROM_MIN = 9 * 60;
 const SESSION_FINAL_FROM_MIN = 16 * 60;
 

@@ -57,7 +57,11 @@ attached, so it shows as visibly unvalidated instead of quietly unvalidated.
   the gateway and every worker can write without a migration). Any new daily
   job or scorecard should call `noteOutcome` and be listed in `JOBS` /
   `SCORECARDS`, or its failures are silent again. Warnings never raise the
-  banner — an alarm that is always on is one nobody reads.
+  banner — an alarm that is always on is one nobody reads. US ETF holdings
+  record each fetch per source and fund (`holdings-<source>`, written by
+  `etfHoldings.js`; a new source goes in its `HOLDINGS_SOURCES`). A source
+  fails only when two or more funds come back empty since it last worked;
+  one fund is a warning. Fetches are lazy, so only a success clears a fail.
 - `backend/alerts.js` — after each gateway pass, a check that newly enters
   `fail` sends a macOS notification (and a POST to `NOTIFY_WEBHOOK_URL` if set);
   one reminder a day while it stays broken; one message on recovery.
