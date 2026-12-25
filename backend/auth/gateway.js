@@ -190,13 +190,21 @@ function createGateway({ workerFactory = createWorkerFactory(), now = Date.now,
   return { app, close, sweep, sessions };
 }
 
+// This machine only, by default: the app holds a broker session, and listening
+// on every interface let any device on the same network reach it. A container
+// has to listen on all of its own interfaces to be reachable from its host, so
+// the Dockerfile sets BIND_HOST=0.0.0.0.
+function listenGateway(app, env = process.env, onReady) {
+  return app.listen(Number(env.PORT || 3001), env.BIND_HOST || '127.0.0.1', onReady);
+}
+
 function startGateway() {
   require('dotenv').config({ path: path.join(__dirname, '../../.env') });
   const publicOrigin = process.env.APP_ORIGIN;
   const allowedOrigins = publicOrigin ? [new URL(publicOrigin).origin] : ['http://localhost:5173', 'http://127.0.0.1:5173'];
   const secureCookies = publicOrigin?.startsWith('https:') || process.env.NODE_ENV === 'production';
   const gateway = createGateway({ allowedOrigins, secureCookies });
-  const listener = gateway.app.listen(process.env.PORT || 3001, () => console.log('Kite dashboard gateway started; sign in with your own Kite account.'));
+  const listener = listenGateway(gateway.app, process.env, () => console.log('Kite dashboard gateway started; sign in with your own Kite account.'));
   // Who is running, and since when: the status page compares this with the
   // files on disk to say whether a restart is needed to load recent changes.
   require('../healthLog').noteRecord('process-gateway', { role: 'gateway', startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() });
@@ -219,4 +227,4 @@ function startGateway() {
   process.once('SIGINT', stop);
   return gateway;
 }
-module.exports = { createGateway, createWorkerFactory, cookieToken, startGateway };
+module.exports = { createGateway, createWorkerFactory, cookieToken, listenGateway, startGateway };

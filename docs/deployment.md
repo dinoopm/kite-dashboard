@@ -30,6 +30,9 @@ behaviour.
    for another account. `/healthz` returns `200` without logging in; an anonymous
    `/api/profile` returns JSON with status `401`.
 
+The image sets `BIND_HOST=0.0.0.0` so the host can reach the container. Outside a
+container the server accepts connections from its own machine only.
+
 The health check verifies the gateway is running. It does not assert that Kite
 is authorized or that external providers are available.
 

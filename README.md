@@ -111,7 +111,8 @@ npm run build
 npm start
 ```
 
-Open `http://localhost:3001`.
+Open `http://localhost:3001`. The server accepts connections from this machine
+only; set `BIND_HOST=0.0.0.0` to open it to your network.
 
 ### Local Development
 

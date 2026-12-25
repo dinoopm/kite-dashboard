@@ -4,7 +4,7 @@ const express = require('express');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { createGateway, cookieToken } = require('./gateway');
+const { createGateway, cookieToken, listenGateway } = require('./gateway');
 
 async function listen(app) {
   const server = app.listen(0, '127.0.0.1');
@@ -147,4 +147,24 @@ test('login capacity is bounded and invalidation cannot reuse a pending cookie',
   assert.equal(workers.length, 1);
   await first.request('/api/disconnect', { method: 'POST' });
   assert.equal((await second.request('/api/login', { method: 'POST' })).status, 200);
+});
+
+// Until 2026-12-25 the gateway listened on every interface, so any device on
+// the same Wi-Fi could reach it and start session workers through /api/login.
+test('the gateway is reachable from this machine only, unless BIND_HOST opens it', async t => {
+  const address = async env => {
+    const gateway = createGateway({ workerFactory: async () => { throw new Error('unused'); } });
+    const server = listenGateway(gateway.app, { PORT: '0', ...env });
+    t.after(async () => { server.close(); await gateway.close(); });
+    await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+    return server.address().address;
+  };
+  assert.equal(await address({}), '127.0.0.1');
+  assert.equal(await address({ BIND_HOST: '' }), '127.0.0.1');
+  assert.equal(await address({ BIND_HOST: '0.0.0.0' }), '0.0.0.0');
+});
+
+test('the container image opens the port, or its host could not reach the app', async () => {
+  const dockerfile = await fs.readFile(path.join(__dirname, '../../Dockerfile'), 'utf8');
+  assert.match(dockerfile, /\bBIND_HOST=0\.0\.0\.0\b/);
 });

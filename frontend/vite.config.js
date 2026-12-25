@@ -7,7 +7,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        // The address the gateway listens on; `localhost` may resolve to ::1.
+        target: 'http://127.0.0.1:3001',
         changeOrigin: true
       }
     }
