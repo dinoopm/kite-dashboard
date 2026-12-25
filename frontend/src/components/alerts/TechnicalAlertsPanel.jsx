@@ -3,9 +3,11 @@ import AlertRow from './AlertRow';
 import ConvictionModal from './ConvictionModal';
 import TradePlanModal from './TradePlanModal';
 import SignalScore from '../SignalScore';
+import { ScoredFilter, AlertFilterRecord } from '../ScoredFilter';
+import { hasAnyTrigger, ANY_TRIGGER_TITLE, SUPER_FLIP_TITLE } from '../../lib/alertTriggers';
 import { biasClass } from './biasClass';
 
-// Full technical-alerts panel: bias / breakout / super-flip / early filters,
+// Full technical-alerts panel: bias / breakout / super-flip / any-trigger filters,
 // symbol search, sortable momentum column, cache-status banner + live stamp,
 // and the AlertRow list with conviction / trade-plan modals. Extracted so the
 // sector drill-down and theme baskets share one implementation.
@@ -29,23 +31,14 @@ export default function TechnicalAlertsPanel({ alerts = [], summary, lastUpdated
   const bearishCount = alerts.filter(s => biasClass(s) === 'bearish').length;
   const breakoutCount = alerts.filter(s => s.isBreakout).length;
   const superFlipCount = alerts.filter(s => s.supertrend?.flippedToBull).length;
-  // Early movers — any one of: fresh ST flip, bullish RSI divergence, fresh
-  // breakout, buy-side volume ≥1.2× on an up-day. Matches the STRONG BUY floor.
-  const isEarlyMover = (s) => {
-    if (s.supertrend?.flippedToBull) return true;
-    if (s.divergence === 'BUY SETUP') return true;
-    if (s.isBreakout) return true;
-    if ((s.volSurge ?? 0) >= 1.2 && s.volumeConfirmedSide === 'up') return true;
-    return false;
-  };
-  const earlyCount = alerts.filter(isEarlyMover).length;
+  const earlyCount = alerts.filter(hasAnyTrigger).length;
 
   const filtered = alerts
     .filter(s => s.symbol.toLowerCase().includes(alertSearch.toLowerCase()))
     .filter(s => (alertFilter === 'all' ? true : biasClass(s) === alertFilter))
     .filter(s => (alertFilterBreakouts ? s.isBreakout : true))
     .filter(s => (alertFilterSuperFlips ? s.supertrend?.flippedToBull : true))
-    .filter(s => (alertFilterEarly ? isEarlyMover(s) : true))
+    .filter(s => (alertFilterEarly ? hasAnyTrigger(s) : true))
     .slice()
     .sort((a, b) => {
       const dir = alertSortDir === 'desc' ? -1 : 1;
@@ -87,26 +80,26 @@ export default function TechnicalAlertsPanel({ alerts = [], summary, lastUpdated
         {filterPill('all', 'All', alerts.length)}
         {filterPill('bullish', 'Bullish', bullishCount)}
         {filterPill('bearish', 'Bearish', bearishCount)}
-        <button
+        <ScoredFilter signal="breakout_20d" label="🚀 Breakouts" market={market}><button
           onClick={() => setAlertFilterBreakouts(v => !v)}
           style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: alertFilterBreakouts ? '1px solid #fcd34d' : '1px solid var(--border)', background: alertFilterBreakouts ? 'rgba(252,211,77,0.12)' : 'transparent', color: alertFilterBreakouts ? '#fcd34d' : 'var(--text-secondary)', cursor: 'pointer', fontWeight: alertFilterBreakouts ? 600 : 400, fontSize: '0.8rem' }}
           title="Show only stocks that have crossed their 20-day resistance ceiling"
         >
           🚀 Breakouts{breakoutCount > 0 ? ` (${breakoutCount})` : ''}
-        </button>
-        <button
+        </button></ScoredFilter>
+        <ScoredFilter signal="supertrend_flip_up" label="⚡ Super-Flips" market={market}><button
           onClick={() => setAlertFilterSuperFlips(v => !v)}
           style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: alertFilterSuperFlips ? '1px solid #14F195' : '1px solid var(--border)', background: alertFilterSuperFlips ? 'rgba(20,241,149,0.12)' : 'transparent', color: alertFilterSuperFlips ? '#14F195' : 'var(--text-secondary)', cursor: 'pointer', fontWeight: alertFilterSuperFlips ? 600 : 400, fontSize: '0.8rem' }}
-          title="Super-Flip: SuperTrend(10,3) just flipped from red to green on the latest candle — the long-swing strategy's primary entry trigger"
+          title={SUPER_FLIP_TITLE}
         >
           ⚡ Super-Flips ({superFlipCount})
-        </button>
+        </button></ScoredFilter>
         <button
           onClick={() => setAlertFilterEarly(v => !v)}
           style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: alertFilterEarly ? '1px solid #a855f7' : '1px solid var(--border)', background: alertFilterEarly ? 'rgba(168,85,247,0.12)' : 'transparent', color: alertFilterEarly ? '#a855f7' : 'var(--text-secondary)', cursor: 'pointer', fontWeight: alertFilterEarly ? 600 : 400, fontSize: '0.8rem' }}
-          title="Early movers: stocks stirring before the full STRONG BUY chain fires. Any one of these trips it — ST just flipped BULL · bullish RSI divergence · fresh breakout · buy-side volume ≥1.2× on up-day."
+          title={ANY_TRIGGER_TITLE}
         >
-          ✨ Early ({earlyCount})
+          ✨ Any trigger ({earlyCount})
         </button>
         <input
           type="text"
@@ -117,14 +110,11 @@ export default function TechnicalAlertsPanel({ alerts = [], summary, lastUpdated
         />
       </div>
 
-      {/* What these two filters have actually been worth, next to the filters
-          themselves rather than buried on a validation page. */}
+      {/* What these filters have actually been worth, next to the filters
+          themselves rather than buried on a validation page. The squeeze has no
+          filter here, but its preset claims a breakout is likely. */}
       <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-        <SignalScore signal="breakout_20d" label="🚀 20d breakouts" market={market} />
-        <SignalScore signal="supertrend_flip_up" label="⚡ Super-flips" market={market} />
-        {/* The squeeze preset claims a breakout is likely; this is the number
-            saying whether that has held. Sits next to the claim rather than on
-            a validation page nobody opens. */}
+        <AlertFilterRecord market={market} style={{ marginBottom: 0 }} />
         <SignalScore signal="bb_squeeze" label="🎯 BB squeezes" market={market} />
       </div>
 

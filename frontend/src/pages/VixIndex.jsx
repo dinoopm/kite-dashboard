@@ -150,7 +150,7 @@ function VixIndex() {
   const yrHi = hasAnalytics ? Math.max(...vixCloses1Y) : null;
 
   const ivColor = ivPct == null ? 'var(--text-primary)' : ivPct < 20 ? '#10b981' : ivPct > 80 ? '#ef4444' : '#eab308';
-  // Treat a near-zero VRP as "in line" — don't tell the user to sell premium when there isn't any.
+  // Treat a near-zero VRP as "in line" — a point either way is not a gap worth naming.
   const vrpState = vrp == null ? null : Math.abs(vrp) < 1 ? 'in' : vrp > 0 ? 'prem' : 'disc';
   const vrpColor = vrpState == null ? 'var(--text-primary)' : vrpState === 'prem' ? '#10b981' : vrpState === 'disc' ? '#f97316' : '#94a3b8';
 
@@ -283,7 +283,7 @@ function VixIndex() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
             <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase' }}>IV Rank / Percentile</span>
             <span style={{ fontSize: '0.72rem', fontWeight: 700, color: ivColor, background: `${ivColor}22`, padding: '0.1rem 0.45rem', borderRadius: '4px' }}>
-              {ivPct == null ? '…' : ivPct < 20 ? 'VOL CHEAP' : ivPct > 80 ? 'VOL RICH' : 'MID-RANGE'}
+              {ivPct == null ? '…' : ivPct < 20 ? 'LOW FOR THE YEAR' : ivPct > 80 ? 'HIGH FOR THE YEAR' : 'MID-RANGE'}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem' }}>
@@ -334,7 +334,7 @@ function VixIndex() {
           </div>
           <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.6rem' }}>
             VIX <strong style={{ color: 'var(--text-primary)' }}>{vixValue.toFixed(1)}</strong> vs Nifty 20D realized <strong style={{ color: 'var(--text-primary)' }}>{rv20 != null ? rv20.toFixed(1) : '–'}</strong>
-            <div style={{ marginTop: '0.2rem' }}>{vrpState == null ? '' : vrpState === 'prem' ? 'Sellers paid for risk — premium-selling favored.' : vrpState === 'disc' ? 'Options cheap vs. delivered move — buy optionality.' : 'Implied ≈ realized — no clear vol edge either way.'}</div>
+            <div style={{ marginTop: '0.2rem' }}>{vrpState == null ? '' : vrpState === 'prem' ? 'Options are pricing more movement than NIFTY has delivered lately.' : vrpState === 'disc' ? 'Options are pricing less movement than NIFTY has delivered lately.' : 'Implied ≈ realized — no clear vol edge either way.'}</div>
           </div>
         </div>
       </div>
@@ -388,9 +388,9 @@ function VixIndex() {
               <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>VIX at {vixValue.toFixed(2)}</span>
             </div>
             <p style={{ margin: '0 0 0.4rem', fontSize: '0.95rem', lineHeight: '1.5', color: 'var(--text-primary)' }}>
-              {hasAnalytics ? regimeReadout({ vix: vixValue, ivPct, ivr, vrp, z: vixZ }) : zone.signal}
+              {hasAnalytics ? regimeReadout({ vix: vixValue, ivPct, ivr, vrp, z: vixZ }) : zone.read}
             </p>
-            <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: '1.45', color: 'var(--text-secondary)' }}>{zone.signal}</p>
+            <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: '1.45', color: 'var(--text-secondary)' }}>{zone.read}</p>
 
             {/* Evidence: forward Nifty returns from this VIX band */}
             {study && study.sampleDays > 5 && (
@@ -403,10 +403,12 @@ function VixIndex() {
                     <thead>
                       <tr style={{ color: 'var(--text-secondary)' }}>
                         <th style={{ textAlign: 'left', padding: '0.35rem 0.5rem', fontWeight: 600 }}>Horizon</th>
-                        <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>n</th>
+                        <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }} title="Sessions in this band. Neighbouring days share most of their forward path.">Days</th>
+                        <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }} title="Stretches that do not overlap: the number of separate observations.">Separate</th>
                         <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>Avg</th>
                         <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>Median</th>
-                        <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>Hit-rate</th>
+                        <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }} title="The same median over every session, whatever VIX was. The band only tells you something if it differs from this.">Any-day median</th>
+                        <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }} title="Share of days NIFTY was higher; any-day share in brackets.">Higher (any day)</th>
                         <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>Best</th>
                         <th style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>Worst</th>
                       </tr>
@@ -416,9 +418,11 @@ function VixIndex() {
                         <tr key={h.h} style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
                           <td style={{ textAlign: 'left', padding: '0.35rem 0.5rem', fontWeight: 600 }}>{h.h}d</td>
                           <td style={{ padding: '0.35rem 0.5rem', color: 'var(--text-secondary)' }}>{h.n}</td>
-                          <td style={{ padding: '0.35rem 0.5rem', fontWeight: 700, color: h.mean == null ? 'var(--text-secondary)' : h.mean >= 0 ? '#10b981' : '#ef4444' }}>{signed(h.mean, 2, '%')}</td>
-                          <td style={{ padding: '0.35rem 0.5rem', color: h.median == null ? 'var(--text-secondary)' : h.median >= 0 ? '#10b981' : '#ef4444' }}>{signed(h.median, 2, '%')}</td>
-                          <td style={{ padding: '0.35rem 0.5rem' }}>{h.hitRate == null ? '—' : `${Math.round(h.hitRate)}%`}</td>
+                          <td style={{ padding: '0.35rem 0.5rem' }}>{h.windows}</td>
+                          <td style={{ padding: '0.35rem 0.5rem', fontWeight: 600 }}>{signed(h.mean, 2, '%')}</td>
+                          <td style={{ padding: '0.35rem 0.5rem', fontWeight: 700 }}>{signed(h.median, 2, '%')}</td>
+                          <td style={{ padding: '0.35rem 0.5rem', color: 'var(--text-secondary)' }}>{signed(h.anyMedian, 2, '%')}</td>
+                          <td style={{ padding: '0.35rem 0.5rem' }}>{h.hitRate == null ? '—' : `${Math.round(h.hitRate)}%`}{h.anyHitRate == null ? '' : ` (${Math.round(h.anyHitRate)}%)`}</td>
                           <td style={{ padding: '0.35rem 0.5rem', color: '#10b981' }}>{signed(h.best, 2, '%')}</td>
                           <td style={{ padding: '0.35rem 0.5rem', color: '#ef4444' }}>{signed(h.worst, 2, '%')}</td>
                         </tr>
@@ -427,7 +431,7 @@ function VixIndex() {
                   </table>
                 </div>
                 <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: '0.4rem', fontStyle: 'italic' }}>
-                  Base rates from {coverageYears ? `~${coverageYears.toFixed(1)} years` : 'available history'} ({aligned.vix.length} sessions) — a regime-specific sample, not a forecast.
+                  Base rates from {coverageYears ? `~${coverageYears.toFixed(1)} years` : 'available history'} ({aligned.vix.length} sessions) — not a forecast. Compare the median with the any-day median: a gap resting on fewer than about 20 separate stretches is too thin to act on.
                 </div>
               </div>
             )}

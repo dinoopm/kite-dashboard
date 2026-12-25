@@ -18,6 +18,8 @@ import {
 } from '../../lib/sectorAnalytics';
 import SectorBreadthPanel from '../../components/SectorBreadthPanel';
 import SignalScore from '../../components/SignalScore';
+import { ScoredFilter, AlertFilterRecord } from '../../components/ScoredFilter';
+import { hasAnyTrigger, ANY_TRIGGER_TITLE, SUPER_FLIP_TITLE } from '../../lib/alertTriggers';
 import SectorAdxChart from '../../components/SectorAdxChart';
 
 const ALERTS_REFRESH_MS = 60_000;
@@ -946,24 +948,14 @@ export default function SectorDetailPage({ market }) {
     const bearishCount = sectorAlerts.filter(s => biasClass(s) === 'bearish').length;
     const breakoutCount = sectorAlerts.filter(s => s.isBreakout).length;
     const superFlipCount = sectorAlerts.filter(s => s.supertrend?.flippedToBull).length;
-    // Early movers — any one of: fresh ST flip, bullish RSI divergence,
-    // fresh breakout, buy-side volume ≥1.2× on up-day. Mirrors the Alerts
-    // page rule and matches the STRONG BUY volume floor.
-    const isEarlyMover = (s) => {
-      if (s.supertrend?.flippedToBull) return true;
-      if (s.divergence === 'BUY SETUP') return true;
-      if (s.isBreakout) return true;
-      if ((s.volSurge ?? 0) >= 1.2 && s.volumeConfirmedSide === 'up') return true;
-      return false;
-    };
-    const earlyCount = sectorAlerts.filter(isEarlyMover).length;
+    const earlyCount = sectorAlerts.filter(hasAnyTrigger).length;
 
     const filtered = sectorAlerts
       .filter(s => s.symbol.toLowerCase().includes(alertSearch.toLowerCase()))
       .filter(s => alertFilter === 'all' ? true : biasClass(s) === alertFilter)
       .filter(s => alertFilterBreakouts ? s.isBreakout : true)
       .filter(s => alertFilterSuperFlips ? s.supertrend?.flippedToBull : true)
-      .filter(s => alertFilterEarly ? isEarlyMover(s) : true)
+      .filter(s => alertFilterEarly ? hasAnyTrigger(s) : true)
       .slice()
       .sort((a, b) => {
         const dir = alertSortDir === 'desc' ? -1 : 1;
@@ -1016,7 +1008,7 @@ export default function SectorDetailPage({ market }) {
           {filterPill('all', 'All', sectorAlerts.length)}
           {filterPill('bullish', 'Bullish', bullishCount)}
           {filterPill('bearish', 'Bearish', bearishCount)}
-          <button
+          <ScoredFilter signal="breakout_20d" label="🚀 Breakouts" market={market.id === 'us' ? 'US' : 'IN'}><button
             onClick={() => setAlertFilterBreakouts(v => !v)}
             style={{
               padding: '0.4rem 0.9rem',
@@ -1031,8 +1023,8 @@ export default function SectorDetailPage({ market }) {
             title="Show only stocks that have crossed their 20-day resistance ceiling"
           >
             🚀 Breakouts{breakoutCount > 0 ? ` (${breakoutCount})` : ''}
-          </button>
-          <button
+          </button></ScoredFilter>
+          <ScoredFilter signal="supertrend_flip_up" label="⚡ Super-Flips" market={market.id === 'us' ? 'US' : 'IN'}><button
             onClick={() => setAlertFilterSuperFlips(v => !v)}
             style={{
               padding: '0.4rem 0.9rem',
@@ -1044,10 +1036,10 @@ export default function SectorDetailPage({ market }) {
               fontWeight: alertFilterSuperFlips ? 600 : 400,
               fontSize: '0.8rem'
             }}
-            title="Super-Flip: SuperTrend(10,3) just flipped from red to green on the latest candle — the long-swing strategy's primary entry trigger"
+            title={SUPER_FLIP_TITLE}
           >
             ⚡ Super-Flips ({superFlipCount})
-          </button>
+          </button></ScoredFilter>
           <button
             onClick={() => setAlertFilterEarly(v => !v)}
             style={{
@@ -1060,9 +1052,9 @@ export default function SectorDetailPage({ market }) {
               fontWeight: alertFilterEarly ? 600 : 400,
               fontSize: '0.8rem'
             }}
-            title="Early movers: stocks stirring before the full STRONG BUY chain fires. Any one of these trips it — ST just flipped BULL · bullish RSI divergence · fresh breakout · buy-side volume ≥1.2× on up-day."
+            title={ANY_TRIGGER_TITLE}
           >
-            ✨ Early ({earlyCount})
+            ✨ Any trigger ({earlyCount})
           </button>
           <input
             type="text"
@@ -1072,6 +1064,8 @@ export default function SectorDetailPage({ market }) {
             style={{ padding: '0.4rem 0.8rem', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg-dark)', color: 'var(--text-primary)', width: '180px', fontSize: '0.85rem', outline: 'none', marginLeft: 'auto' }}
           />
         </div>
+
+        <AlertFilterRecord market={market.id === 'us' ? 'US' : 'IN'} />
 
         {/* Column Headers */}
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(200px, 1.2fr) minmax(240px, 1.5fr) minmax(140px, 1fr) minmax(120px, 0.6fr)', gap: '1rem', padding: '0 1rem 0.5rem 1rem', fontSize: '0.65rem', color: 'var(--text-secondary)', letterSpacing: '1px', fontWeight: 700 }}>

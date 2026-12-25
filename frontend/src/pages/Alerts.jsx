@@ -3,6 +3,8 @@ import AlertRow from '../components/alerts/AlertRow'
 import ConvictionModal from '../components/alerts/ConvictionModal'
 import TradePlanModal from '../components/alerts/TradePlanModal'
 import AlertTrackRecord from '../components/alerts/AlertTrackRecord'
+import { ScoredFilter, AlertFilterRecord } from '../components/ScoredFilter'
+import { hasAnyTrigger, ANY_TRIGGER_TITLE, SUPER_FLIP_TITLE } from '../lib/alertTriggers'
 import { biasClass } from '../components/alerts/biasClass'
 import { fetchWithAbort } from '../hooks/useFetchWithAbort'
 
@@ -137,26 +139,10 @@ function Alerts() {
   const bullishCount = (alerts || []).filter(s => biasClass(s) === 'bullish').length
   const bearishCount = (alerts || []).filter(s => biasClass(s) === 'bearish').length
   // "Super-Flip" = stock whose SuperTrend just transitioned from red to green
-  // on the latest candle close. These are the high-conviction entry signals
-  // for the long-swing strategy.
+  // on the latest candle close. Unproven: see the badge under the filters.
   const breakoutCount = (alerts || []).filter(s => s.supertrend?.flippedToBull).length
 
-  // "Early movers" — stocks stirring before the full STRONG BUY confirmation
-  // chain fires. Any one of these leading signals trips the filter:
-  //   · ST just flipped to BULL on the latest bar (today's reversal)
-  //   · Bullish RSI divergence (price made lower low, RSI made higher low)
-  //   · Fresh breakout above the most recent resistance window
-  //   · Buy-side volume above 1.2× the 20-day average on an up-day
-  // Matches the STRONG BUY rule's volume floor so early candidates align with
-  // what eventually triggers a confirmed entry.
-  const isEarlyMover = (s) => {
-    if (s.supertrend?.flippedToBull) return true
-    if (s.divergence === 'BUY SETUP') return true
-    if (s.isBreakout) return true
-    if ((s.volSurge ?? 0) >= 1.2 && s.volumeConfirmedSide === 'up') return true
-    return false
-  }
-  const earlyCount = (alerts || []).filter(isEarlyMover).length
+  const earlyCount = (alerts || []).filter(hasAnyTrigger).length
   const freshnessWarning = freshness?.status === 'partial'
   const freshnessSymbols = freshness?.issues?.map(issue => issue.symbol).filter(Boolean) || []
   const financialCoverage = summary?.financialCoverage
@@ -172,7 +158,7 @@ function Alerts() {
       return biasClass(s) === filter
     })
     .filter(s => filterBreakouts ? s.supertrend?.flippedToBull : true)
-    .filter(s => filterEarly ? isEarlyMover(s) : true)
+    .filter(s => filterEarly ? hasAnyTrigger(s) : true)
 
   // Effective sort direction:
   //   - BEAR tab: confidence ascending (most-bearish on top).
@@ -423,15 +409,15 @@ function Alerts() {
             ))}
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', fontFamily: "'JetBrains Mono', monospace" }}>
-            <button
+            <ScoredFilter signal="supertrend_flip_up" label="⚡ Super-Flips"><button
               onClick={() => setFilterBreakouts(!filterBreakouts)}
               style={{ fontSize: '0.7rem', fontWeight: filterBreakouts ? '800' : '500', padding: '0.3rem 0.6rem', background: filterBreakouts ? 'rgba(20,241,149,0.18)' : 'transparent', color: filterBreakouts ? '#14F195' : '#cbd5e1', border: `1px solid ${filterBreakouts ? '#14F195' : '#334155'}`, borderRadius: '4px', cursor: 'pointer', transition: 'all 0.2s', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-              title="Super-Flip: SuperTrend(10,3) just transitioned from red to green on the latest candle close — the long-swing strategy's primary entry signal"
+              title={SUPER_FLIP_TITLE}
             >
               ⚡ Super-Flips
               <span style={{
-                background: filterBreakouts ? '#14F195' : breakoutCount > 0 ? '#fcd34d' : '#334155',
-                color: breakoutCount > 0 ? '#0f172a' : '#94a3b8',
+                background: filterBreakouts ? '#14F195' : '#334155',
+                color: filterBreakouts ? '#0f172a' : '#cbd5e1',
                 fontSize: '0.6rem',
                 fontWeight: 800,
                 padding: '0.05rem 0.35rem',
@@ -439,21 +425,20 @@ function Alerts() {
                 minWidth: '16px',
                 textAlign: 'center',
                 lineHeight: '1.3',
-                boxShadow: breakoutCount > 0 ? `0 0 6px ${filterBreakouts ? 'rgba(20,241,149,0.45)' : 'rgba(252,211,77,0.4)'}` : 'none',
                 transition: 'all 0.2s'
               }}>
                 {breakoutCount}
               </span>
-            </button>
+            </button></ScoredFilter>
             <button
               onClick={() => setFilterEarly(!filterEarly)}
               style={{ fontSize: '0.7rem', fontWeight: filterEarly ? '800' : '500', padding: '0.3rem 0.6rem', background: filterEarly ? 'rgba(168,85,247,0.18)' : 'transparent', color: filterEarly ? '#a855f7' : '#cbd5e1', border: `1px solid ${filterEarly ? '#a855f7' : '#334155'}`, borderRadius: '4px', cursor: 'pointer', transition: 'all 0.2s', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-              title="Early movers: stocks stirring before the full STRONG BUY chain fires. Any one of these trips the filter — ST just flipped BULL · bullish RSI divergence · fresh breakout · buy-side volume ≥1.2× on up-day. Use this to scout candidates before they confirm."
+              title={ANY_TRIGGER_TITLE}
             >
-              ✨ Early
+              ✨ Any trigger
               <span style={{
-                background: filterEarly ? '#a855f7' : earlyCount > 0 ? '#c084fc' : '#334155',
-                color: earlyCount > 0 ? '#0f172a' : '#94a3b8',
+                background: filterEarly ? '#a855f7' : '#334155',
+                color: filterEarly ? '#0f172a' : '#cbd5e1',
                 fontSize: '0.6rem',
                 fontWeight: 800,
                 padding: '0.05rem 0.35rem',
@@ -461,7 +446,6 @@ function Alerts() {
                 minWidth: '16px',
                 textAlign: 'center',
                 lineHeight: '1.3',
-                boxShadow: earlyCount > 0 ? `0 0 6px ${filterEarly ? 'rgba(168,85,247,0.45)' : 'rgba(192,132,252,0.4)'}` : 'none',
                 transition: 'all 0.2s'
               }}>
                 {earlyCount}
@@ -476,6 +460,8 @@ function Alerts() {
           </div>
         </div>
       </header>
+
+      <AlertFilterRecord breakouts={false} />
 
       {/* Educational Cheatsheet Legend */}
       {showLegend && (
@@ -495,7 +481,8 @@ function Alerts() {
               <strong style={{ color: '#f59e0b' }}>PRICE LEVEL MAP (S/R):</strong> Shows current price between the 20-day Donchian support floor and resistance ceiling (both computed on the prior 20 days, excluding today).
             </div>
             <div style={{ gridColumn: '1 / -1', borderTop: '1px solid #334155', paddingTop: '1rem', marginTop: '0.25rem' }}>
-              <strong style={{ color: '#ec4899', fontSize: '0.85rem' }}>TRADE PLAN — What Each Tag Means & What To Do:</strong>
+              <strong style={{ color: '#ec4899', fontSize: '0.85rem' }}>TRADE PLAN — What Each Tag Means:</strong>
+              <div style={{ marginTop: '0.35rem', color: '#94a3b8' }}>The actions are what the rule book says for each tag. They are not measured results; the alert track record above shows how the tags have done.</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem', marginTop: '0.75rem' }}>
                 <div>
                   <span style={{ color: '#10b981', fontWeight: 800 }}>▲ BUY SEEN</span> — Momentum, trend, volume, and reward/risk (≥1.5×) all align.<br />
@@ -506,7 +493,7 @@ function Alerts() {
                   <em>Action:</em> Watch 1-2 days. If price holds with rising volume, the breakout confirms.
                 </div>
                 <div>
-                  <span style={{ color: '#fcd34d', fontWeight: 800 }}>BREAKOUT (WEAK)</span> — Price crossed resistance but technicals AND volume are weak. High chance of a bull trap.<br />
+                  <span style={{ color: '#fcd34d', fontWeight: 800 }}>BREAKOUT (WEAK)</span> — Price crossed resistance but technicals AND volume are weak. How often it fails has not been shown.<br />
                   <em>Action:</em> Do NOT buy. Wait for score &gt; 60/100 and volume surge.
                 </div>
                 <div>

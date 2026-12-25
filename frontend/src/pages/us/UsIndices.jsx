@@ -7,6 +7,8 @@ import UsVixCard from '../../components/UsVixCard';
 import BreadthStrip from '../../components/BreadthStrip';
 import UsGlobalIndices from './UsGlobalIndices';
 import { fetchWithAbort } from '../../hooks/useFetchWithAbort';
+import { sectorLabel } from '../../lib/sectorLabel';
+import SignalScore from '../../components/SignalScore';
 import { W_1W, W_1M, W_3M, rsiMultiplierFor, rsi14At, computeScoreMap } from '../../lib/sectorAnalytics';
 import { adx14 as computeAdx14 } from '../../lib/indicators';
 import { historyPricingInputs, returnsAtPrice, mergeIndexQuote, quoteLabel, quoteFeedLabel } from '../../lib/usIndexPricing';
@@ -707,89 +709,11 @@ function UsIndices() {
       const latestRrg = series.length ? series[series.length - 1] : null;
       const prevRrg = series.length >= 2 ? series[series.length - 2] : null;
       const quadrant = rrgData?.quadrant || 'Unknown';
-      const prevQuadrant = prevRrg ? quadrantOf(prevRrg.rsRatio, prevRrg.rsMomentum) : 'Unknown';
 
       const kiteScore = scoreMap[r.id];
       const dayChange = r['1D'] ?? 0;
 
-      let marketSignal = {
-        label: '⚖️ NEUTRAL', bg: 'transparent', color: 'var(--text-secondary)',
-        pulse: false, title: '', rank: 1, border: 'none', isNew: false,
-        logicDesc: 'Sector does not currently meet any extreme algorithmic conditions.'
-      };
-
-      if (rrgData && latestRrg && kiteScore != null) {
-        const ratio = latestRrg.rsRatio;
-        const momentum = latestRrg.rsMomentum;
-
-        // 3-session acceleration check (requires >=4 weekly points)
-        let momentum3SessUp = false;
-        if (series.length >= 4) {
-          const [m4, m3, m2, m1] = [series[series.length - 4], series[series.length - 3], series[series.length - 2], series[series.length - 1]].map(p => p.rsMomentum);
-          momentum3SessUp = m1 > m2 && m2 > m3 && m3 > m4;
-        }
-
-        // Week-over-week deltas
-        const ratioDelta = prevRrg ? latestRrg.rsRatio - prevRrg.rsRatio : 0;
-        const momentumDelta = prevRrg ? latestRrg.rsMomentum - prevRrg.rsMomentum : 0;
-
-        // "Was this already a leader last week?" used for the NEW pulse on Diamonds / Leaders.
-        const prevWasLeaderOrImproving = prevRrg
-          ? ((prevRrg.rsRatio > 102 && prevRrg.rsMomentum > 101)
-             || (prevQuadrant === 'Improving' && prevRrg.rsMomentum > 101))
-          : false;
-
-        if (ratio > 102 && momentum > 101 && kiteScore > 90) {
-          marketSignal = {
-            label: '🚀 HIGH-CONVICTION BUY', bg: '#10b981', color: '#fff', pulse: true,
-            title: "The Leader. Everything is aligned for a strong uptrend.",
-            rank: 5, border: 'none', isNew: !prevWasLeaderOrImproving,
-            logicDesc: "Drastically outperforming the market, upward momentum accelerating, trend indicators show intense buying pressure."
-          };
-        } else if (quadrant === 'Leading' && momentumDelta < 0 && kiteScore > 60) {
-          marketSignal = {
-            label: '🏁 LEADING (MATURE)', bg: '#16a34a', color: '#fff', pulse: false,
-            title: "Still leading but losing steam — watch for the handoff.",
-            rank: 4, border: 'none', isNew: prevQuadrant !== 'Leading' ? false : false,
-            logicDesc: "Sector is still in the Leading quadrant (ratio ≥ 100, momentum ≥ 100), but RS-Momentum is decelerating week-over-week. Rallies like this often hand off before rolling over."
-          };
-        } else if (quadrant === 'Improving' && momentum > 101 && momentum3SessUp && kiteScore > 65) {
-          marketSignal = {
-            label: '💎 DIAMOND IN THE ROUGH', bg: '#0ea5e9', color: '#000', pulse: false,
-            title: "The Reversal. Climbing out of the hole with real velocity.",
-            rank: 3, border: 'none', isNew: !prevWasLeaderOrImproving,
-            logicDesc: "Previously lagging but now showing consistent, accelerating momentum over three sessions — strong potential reversal."
-          };
-        } else if (quadrant === 'Lagging' && momentumDelta > 0 && ratioDelta > 0) {
-          marketSignal = {
-            label: '🌱 LAGGING (STABILIZING)', bg: '#0369a1', color: '#fff', pulse: false,
-            title: "Underperformer starting to heal.",
-            rank: 2, border: 'none', isNew: false,
-            logicDesc: "Sector is still Lagging, but both RS-Ratio and RS-Momentum ticked up week-over-week. Early stabilization — not yet an entry, but worth tracking."
-          };
-        } else if (dayChange > 1 && quadrant === 'Lagging' && momentum < 101) {
-          marketSignal = {
-            label: '💀 TRAP ZONE', bg: '#8b0000', color: '#fff', pulse: false,
-            title: "Dead cat bounce. Looks like a rally, but relative strength isn't there.",
-            rank: 0, border: '1px solid #eab308', isNew: false,
-            logicDesc: "Strong up-day today, but broader momentum is still deeply negative. Likely a fake-out."
-          };
-        } else if (quadrant === 'Weakening' && momentum < 99 && dayChange < 0) {
-          marketSignal = {
-            label: '⚠️ STRENGTH FADING', bg: '#f97316', color: '#000', pulse: false,
-            title: "The engine is sputtering. Time to look at exits.",
-            rank: 1, border: 'none', isNew: false,
-            logicDesc: "Losing leadership, underlying momentum dropping, and recent daily performance is negative."
-          };
-        } else if (ratio < 95 && momentum < 95) {
-          marketSignal = {
-            label: '🛡️ CAPITAL PRESERVATION', bg: '#374151', color: '#e5e7eb', pulse: false,
-            title: "Dead money. Do not touch.",
-            rank: 0, border: 'none', isNew: false,
-            logicDesc: "Both long-term RS and short-term momentum are severely broken."
-          };
-        }
-      }
+      const marketSignal = sectorLabel({ series: rrgData ? series : [], quadrant, score: kiteScore, dayChange, quadrantOf });
 
       const curRank1W  = curRanks1W[r.id]  ?? null;
       const pastRank1W = pastRanks1W[r.id] ?? null;
@@ -1089,11 +1013,6 @@ function UsIndices() {
 
       {/* Momentum Score Bar Chart */}
       <style>{`
-        @keyframes pulse-glow {
-          0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
-          50% { opacity: 0.9; transform: scale(1.03); box-shadow: 0 0 10px 4px rgba(16, 185, 129, 0) }
-        }
-        .pulse-glow { animation: pulse-glow 2s infinite; }
       `}</style>
       {(() => {
         // Global markets tab — world indices (Europe / Asia / Americas) via Yahoo.
@@ -1609,8 +1528,9 @@ function UsIndices() {
                 1W Δ {renderSortIndicator('weeklyRankDelta')}
               </th>
               {activeTab === 'sector' && (
-                <th onClick={() => requestSort('signalRank')} title="Automated intelligence analyzing trend, strength and momentum" style={{ cursor: 'pointer', borderBottom: '1px solid var(--border)', padding: '0.5rem', color: 'var(--text-secondary)', textAlign: 'center', background: '#0f0f1e' }}>
+                <th onClick={() => requestSort('signalRank')} title="Describes where the sector stands against its benchmark. Not a measured buy or sell signal." style={{ cursor: 'pointer', borderBottom: '1px solid var(--border)', padding: '0.5rem', color: 'var(--text-secondary)', textAlign: 'center', background: '#0f0f1e' }}>
                   Signal {renderSortIndicator('signalRank')}
+                  <div style={{ marginTop: '0.2rem' }}><SignalScore signal="sector_position_label" label="Record" market="US" /></div>
                 </th>
               )}
             </tr>
@@ -1639,7 +1559,7 @@ function UsIndices() {
                 <td style={{ textAlign: 'left', padding: '0.5rem', fontWeight: 'bold' }}>
                   {row.name}
                   {row.marketSignal && row.marketSignal.isNew && (
-                    <span style={{ marginLeft: '0.5rem', fontSize: '0.65rem', background: '#ef4444', color: '#fff', padding: '0.1rem 0.3rem', borderRadius: '4px', fontWeight: 'bold', verticalAlign: 'middle', animation: 'pulse-glow 2s infinite' }}>NEW</span>
+                    <span style={{ marginLeft: '0.5rem', fontSize: '0.65rem', background: '#334155', color: '#e2e8f0', padding: '0.1rem 0.3rem', borderRadius: '4px', fontWeight: 'bold', verticalAlign: 'middle' }} title="Not in this position last week">NEW</span>
                   )}
                 </td>
                 <td title={`${quoteLabel(row)} · ${quoteFeedLabel(row.quoteFeed)}`} style={{ padding: '0.5rem', color: 'var(--text-primary)' }}>
@@ -1820,8 +1740,7 @@ function UsIndices() {
                       <span
                         onClick={(e) => { e.stopPropagation(); setActiveSignalModal(row); }}
                         title="Click to see algorithmic breakdown"
-                        className={row.marketSignal.pulse ? 'pulse-glow' : ''}
-                        style={{
+                                                style={{
                           display: 'inline-block',
                           padding: '0.2rem 0.6rem',
                           borderRadius: '6px',

@@ -20,6 +20,7 @@ import SignalChart from '../../components/SignalChart';
 import RedFlagsPanel from '../../components/RedFlagsPanel';
 import NewsPanel from '../../components/NewsPanel';
 import VolatilityPanel from '../../components/VolatilityPanel';
+import SignalScore from '../../components/SignalScore';
 import EventBadge from '../../components/EventBadge';
 import { realizedVol } from '../../lib/vixAnalytics';
 import { adx14 } from '../../lib/indicators';
@@ -238,10 +239,10 @@ function srPriceTag(price, color, opacity = 1) {
 }
 
 const cls = (text, color) => ({ text, color });
-const maCls = (price, ma) => ma == null ? cls('—', GREY) : price >= ma ? cls('BULLISH', GREEN) : cls('BEARISH', RED);
+const maCls = (price, ma) => ma == null ? cls('—', GREY) : price >= ma ? cls('PRICE ABOVE', GREEN) : cls('PRICE BELOW', RED);
 const rsiCls = (r) => r == null ? cls('—', GREY)
-  : r >= 70 ? cls('BEARISH (OVERBOUGHT)', RED)
-  : r <= 30 ? cls('BULLISH (OVERSOLD)', GREEN)
+  : r >= 70 ? cls('OVERBOUGHT (70+)', GREY)
+  : r <= 30 ? cls('OVERSOLD (30 or less)', GREY)
   : cls('NEUTRAL', GREY);
 
 function IndicatorCard({ label, value, cls }) {
@@ -1391,26 +1392,28 @@ export default function UsInstrument() {
       {ind && (
         <div className="glass-panel" style={{ padding: '1.1rem 1.5rem', marginBottom: '1.5rem' }}>
           <div style={{ fontSize: '0.95rem', fontWeight: 700, marginBottom: '0.15rem' }}>Technical Snapshot</div>
-          <div style={{ fontSize: '0.72rem', color: GREY, marginBottom: '1rem' }}>Signal stack · trend, RSI, ADX, SuperTrend, breakout (daily)</div>
+          <div style={{ fontSize: '0.72rem', color: GREY, marginBottom: '1rem' }}>Where the price stands now · trend, RSI, ADX, SuperTrend, breakout (daily)</div>
+          <SignalScore signal="us_trend_position" label="Trend position" market="US" style={{ marginBottom: '0.8rem' }} />
           <div style={{ display: 'flex', gap: '2rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <div title={ind.biasFactors
               ? 'Average of three factor families, not of individual indicators — '
                 + 'price-vs-averages, average alignment, and MACD momentum. These families '
                 + 'are themselves correlated (all derive from the same close series), so treat '
-                + 'this as one directional read, not independent confirmation.\n'
+                + 'this as one description of the past, not independent confirmation. '
+                + 'Whether it says anything about later returns has not been measured.\n'
                 + Object.entries(ind.biasFactors)
                     .map(([k, val]) => `${k}: ${val == null ? 'n/a' : Math.round(val * 100) + '%'}`)
                     .join('\n')
               : undefined}>
               <div style={{ fontSize: '0.7rem', color: GREY, textTransform: 'uppercase' }}>
-                Bias {ind.biasFactors && <span className="info-icon">ⓘ</span>}
+                Trend position {ind.biasFactors && <span className="info-icon">ⓘ</span>}
               </div>
               {ind.biasPct == null ? (
                 <div style={{ fontSize: '1.5rem', fontWeight: 800, color: GREY }}>–</div>
               ) : (
                 <>
                   <div style={{ fontSize: '1.5rem', fontWeight: 800, color: ind.biasPct >= 50 ? GREEN : RED }}>{ind.biasPct}%</div>
-                  <div style={{ fontSize: '0.7rem', fontWeight: 600, color: ind.biasPct >= 50 ? GREEN : RED }}>{ind.biasPct >= 50 ? 'BULLISH' : 'BEARISH'}</div>
+                  <div style={{ fontSize: '0.7rem', fontWeight: 600, color: ind.biasPct >= 50 ? GREEN : RED }}>{ind.biasPct >= 50 ? 'MOSTLY ABOVE TREND' : 'MOSTLY BELOW TREND'}</div>
                 </>
               )}
               {ind.biasFactors && (
@@ -1438,7 +1441,7 @@ export default function UsInstrument() {
             </div>
             <div>
               <div style={{ fontSize: '0.7rem', color: GREY, textTransform: 'uppercase' }}>SuperTrend</div>
-              <div style={{ fontSize: '1rem', fontWeight: 700, color: ind.st?.dir === 'up' ? GREEN : RED, marginTop: '0.35rem' }}>{ind.st ? (ind.st.dir === 'up' ? '▲ BULLISH' : '▼ BEARISH') : '—'}</div>
+              <div style={{ fontSize: '1rem', fontWeight: 700, color: ind.st?.dir === 'up' ? GREEN : RED, marginTop: '0.35rem' }}>{ind.st ? (ind.st.dir === 'up' ? '▲ UP' : '▼ DOWN') : '—'}</div>
               <div style={{ fontSize: '0.7rem', color: GREY }}>{ind.st ? `$${fmtPrice(ind.st.value)}` : ''}</div>
             </div>
             <div>
@@ -1724,9 +1727,9 @@ export default function UsInstrument() {
             <IndicatorCard label="SMA 200" value={`$${fmtPrice(ind.sma200)}`} cls={maCls(ind.price, ind.sma200)} />
             <IndicatorCard label="EMA 12" value={`$${fmtPrice(ind.ema12)}`} cls={maCls(ind.price, ind.ema12)} />
             <IndicatorCard label="EMA 26" value={`$${fmtPrice(ind.ema26)}`} cls={maCls(ind.price, ind.ema26)} />
-            <IndicatorCard label="MACD Line" value={ind.macd != null ? ind.macd.toFixed(2) : '—'} cls={ind.macd >= 0 ? cls('BULLISH', GREEN) : cls('BEARISH', RED)} />
-            <IndicatorCard label="MACD Signal" value={ind.signal != null ? ind.signal.toFixed(2) : '—'} cls={ind.macd >= ind.signal ? cls('BULLISH', GREEN) : cls('BEARISH', RED)} />
-            <IndicatorCard label="MACD Histogram" value={ind.hist != null ? ind.hist.toFixed(2) : '—'} cls={ind.hist >= 0 ? cls('BULLISH', GREEN) : cls('BEARISH', RED)} />
+            <IndicatorCard label="MACD Line" value={ind.macd != null ? ind.macd.toFixed(2) : '—'} cls={ind.macd >= 0 ? cls('ABOVE ZERO', GREEN) : cls('BELOW ZERO', RED)} />
+            <IndicatorCard label="MACD Signal" value={ind.signal != null ? ind.signal.toFixed(2) : '—'} cls={ind.macd >= ind.signal ? cls('LINE ABOVE', GREEN) : cls('LINE BELOW', RED)} />
+            <IndicatorCard label="MACD Histogram" value={ind.hist != null ? ind.hist.toFixed(2) : '—'} cls={ind.hist >= 0 ? cls('ABOVE ZERO', GREEN) : cls('BELOW ZERO', RED)} />
             <IndicatorCard label="ADX (14)" value={ind.adx != null ? ind.adx.toFixed(1) : '—'} cls={ind.adx >= 25 ? cls('TRENDING', GREEN) : cls('WEAK', GREY)} />
             <IndicatorCard label="ATR (14)" value={`$${fmtPrice(ind.atr)}`} cls={null} />
             <IndicatorCard label="HV (20D)" value={ind.hv20 != null ? `${ind.hv20.toFixed(1)}%` : '—'} cls={null} />

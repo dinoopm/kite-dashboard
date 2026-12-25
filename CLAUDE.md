@@ -51,6 +51,12 @@ attached, so it shows as visibly unvalidated instead of quietly unvalidated.
 - `frontend/src/pages/TrackRecord.jsx` (`/track-record`) — every registry claim in
   one list, merged from the three scorecards and sorted by how much is known.
   It measures nothing itself; a row's state is read off its scorer's `headline`.
+- `frontend/src/lib/signalStanding.js` — what a record lets the UI do. A filter
+  wrapped in `<ScoredFilter>` disappears once its signal measurably lagged, or
+  is still noise after 20 independent windows (not firings). Before that it is
+  "unproven": shown plainly, with no glow and no "conviction" wording. Labels on
+  unscored rules describe a position and never tell the reader what to do
+  (`honestClaims.test.js` holds the VIX page and the sector tables to it).
 - `backend/systemStatus.js` → `GET /api/system-status`, page `/status`, and a
   banner on every page when anything is in state `fail`. Jobs and scorecards
   report through `backend/healthLog.js` (files in `backend/data/health/`, so

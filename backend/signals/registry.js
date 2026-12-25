@@ -546,6 +546,21 @@ const BLOCKED_SIGNALS = [
     blockedReason: 'Not scoreable on Indian data: the premise is a YEAR of going nowhere, so one firing needs 252 sessions before it, and nse_bhavcopy holds ~82. Becomes measurable here around mid-2027. It HAS been measured on US history instead — backend/baseBreakoutStudy.js, 498 S&P 500 names over 2014-2026, 2,358 firings at the tight setting: 22-day median excess over the index +0.48% (t=4.1), decaying smoothly to nothing as the base is allowed to widen, and no effect at all at 5 or 10 days. Real but small, and the universe is today\'s index members, so survivorship bias flatters it by an unknown amount. Treat as a research filter, not an edge.',
   },
   {
+    name: 'alert_any_trigger', label: 'Any trigger (alert filter)', source: 'recorded',
+    description: 'The alert lists\' "Any trigger" filter, formerly "Early movers": SuperTrend just turned green, bullish RSI divergence, a fresh 20-day breakout, or volume at 1.2x average or more on an up day.',
+    blockedReason: 'Not scored as a combination. It is a union of four unlike events, so one number would mostly measure whichever fires most often. Two are scored on their own (supertrend_flip_up, breakout_20d); RSI divergence and the 1.2x up-day volume rule are not recorded anywhere. Use it to browse a list, not as a signal.',
+  },
+  {
+    name: 'us_trend_position', label: 'US trend position (above / below trend)', market: 'US', source: 'recorded', minBars: 200,
+    description: 'On a US instrument page: price against its moving averages, the order of those averages, and MACD, averaged into one percentage. Formerly shown as BULLISH / BEARISH.',
+    blockedReason: 'A description of where the price stands, true for weeks at a time, not an event with a date to score from. Nothing records it, and the US scorecard covers only the US quant picks, so no claim about later returns is made.',
+  },
+  {
+    name: 'sector_position_label', label: 'Sector table label', source: 'recorded',
+    description: 'The Signal column on the India and US sector tables (LEADING, STRONG and so on), from RRG position, the momentum score and the day\'s move.',
+    blockedReason: 'Not scored. The momentum score behind it is computed in the browser and never recorded, so past labels cannot be recovered. The RRG quadrant entries it leans on are scored for US sectors (us_rrg_enter_*). Read the label as a description, not a call.',
+  },
+  {
     name: 'us_macro_regime',
     label: 'US macro regime (cooling / neutral / re-accelerating)',
     source: 'recorded',

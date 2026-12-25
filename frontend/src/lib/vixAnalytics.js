@@ -98,6 +98,12 @@ export function vixNiftyCorrelation(vixCloses, niftyCloses, window = 20) {
 // the current VIX sits in, then report what Nifty did over each forward horizon
 // from every historical day in that band. `vixCloses`/`niftyCloses` must be
 // aligned (same dates, ascending).
+//
+// Two fields keep the table from flattering itself. `anyMedian`/`anyHitRate` are
+// the same figures over EVERY session: NIFTY rises over most 20-day stretches,
+// so a positive median from this band means little until it is set beside the
+// one any day gives. `windows` counts stretches that do not overlap; adjacent
+// days share nearly all of their forward path, so `n` overstates the evidence.
 export function forwardReturnStudy(vixCloses, niftyCloses, currentVix, horizons = [5, 10, 20]) {
   const n = Math.min(vixCloses.length, niftyCloses.length);
   if (n < 30) return null;
@@ -112,10 +118,15 @@ export function forwardReturnStudy(vixCloses, niftyCloses, currentVix, horizons 
   const horizonStats = horizons.map(h => {
     const rets = [];
     for (const i of inBand) if (i + h < n) rets.push((niftyCloses[i + h] - niftyCloses[i]) / niftyCloses[i] * 100);
-    if (!rets.length) return { h, n: 0, mean: null, median: null, hitRate: null, best: null, worst: null };
+    const any = [];
+    for (let i = 0; i + h < n; i++) any.push((niftyCloses[i + h] - niftyCloses[i]) / niftyCloses[i] * 100);
+    const base = { anyMedian: quantile(any, 0.5), anyHitRate: any.length ? any.filter(r => r > 0).length / any.length * 100 : null };
+    let windows = 0, free = 0;
+    for (const i of inBand) if (i + h < n && i >= free) { windows++; free = i + h; }
+    if (!rets.length) return { h, ...base, windows, n: 0, mean: null, median: null, hitRate: null, best: null, worst: null };
     const pos = rets.filter(r => r > 0).length;
     return {
-      h, n: rets.length,
+      h, ...base, windows, n: rets.length,
       mean: mean(rets), median: quantile(rets, 0.5),
       hitRate: (pos / rets.length) * 100,
       best: Math.max(...rets), worst: Math.min(...rets),
@@ -126,7 +137,7 @@ export function forwardReturnStudy(vixCloses, niftyCloses, currentVix, horizons 
 
 // One-line, data-driven read of the vol regime for the strategy banner.
 export function regimeReadout({ vix, ivPct, ivr, vrp, z }) {
-  const cheapRich = ivPct == null ? '' : ivPct < 20 ? 'cheap' : ivPct > 80 ? 'rich' : 'mid-range';
+  const cheapRich = ivPct == null ? '' : ivPct < 20 ? 'low for the year' : ivPct > 80 ? 'high for the year' : 'mid-range';
   // Describes where vol sits; recommends nothing. This used to add "selling
   // premium is paid for the risk" / "favor buying optionality" and "tends to
   // mean-revert" — trading advice and a forecast, none of it measured here.

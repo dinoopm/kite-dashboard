@@ -41,16 +41,16 @@ function TradePlanModal({ stock, onClose }) {
     : '#f59e0b'
 
   const verdicts = {
-    'STRONG BUY':         { headline: 'Trend-aligned entry', body: 'All five filters line up: ADX(14) ≥ 25 (real trend in this stock, not chop), SuperTrend green (line below price as trailing support), price above the 200 EMA, RSI in the 60-70 momentum band, volume ≥ 1.2× the 20-day average, and the broader bullish-bias score independently ≥ 70. Cleanest swing setup the engine generates.' },
-    'STRONG BUY (DIV WARN)': { headline: 'Trend OK, momentum diverging', body: 'Every entry filter passes (ADX, ST, RSI band, volume, conviction), but RSI is making lower highs while price makes higher highs — a classic bearish divergence. The trend strategy still says enter, but the momentum lens says be cautious. Enter with tighter stops, smaller size, or wait for the divergence to resolve.' },
-    'STRONG BUY (UNCONFIRMED)': { headline: 'Core rule passes, confirmation missing', body: 'ADX, Supertrend, and RSI all line up for an entry, but either volume is below 1.2× the 20-day average or the broader bullish-bias score is below 70. The engine sees the setup but not the agreement. Wait a session for volume to confirm, or take a smaller position.' },
+    'STRONG BUY':         { headline: 'Trend-aligned entry', body: 'All five filters line up: ADX(14) ≥ 25 (real trend in this stock, not chop), SuperTrend green (line below price as trailing support), price above the 200 EMA, RSI in the 60-70 momentum band, volume ≥ 1.2× the 20-day average, and the broader bullish-bias score independently ≥ 70. That is the engine\'s strictest rule, not a measured result: see the alert track record.' },
+    'STRONG BUY (DIV WARN)': { headline: 'Trend OK, momentum diverging', body: 'Every entry filter passes (ADX, ST, RSI band, volume, conviction), but RSI is making lower highs while price makes higher highs — a classic bearish divergence. The two readings disagree, and neither has been shown to be the better guide.' },
+    'STRONG BUY (UNCONFIRMED)': { headline: 'Core rule passes, confirmation missing', body: 'ADX, Supertrend, and RSI all line up for an entry, but either volume is below 1.2× the 20-day average or the broader bullish-bias score is below 70. The engine sees the setup but not the agreement. Whether that confirmation improves the outcome has not been shown.' },
     'CHOPPY':             { headline: 'Sideways market — skip', body: 'ADX(14) is below 25, meaning trend strength is too weak. Supertrend signals whipsaw in this regime — STRONG BUY / BEARISH alerts are suppressed until ADX climbs above 25. Don\'t force a setup here. Wait for the stock to start trending before re-engaging.' },
     'TRENDING (WAIT)':    { headline: 'Uptrend intact, but momentum off', body: 'SuperTrend is green and ADX confirms a trend, but RSI is either above 70 (overbought, near a peak) or below 60 (momentum hasn\'t kicked in yet). Wait for RSI to settle into the 60-70 entry band before acting.' },
     'BEARISH':            { headline: 'SuperTrend flipped red', body: 'Price closed below the SuperTrend line, signalling a trend reversal. Exit longs and avoid new entries until SuperTrend flips back to green AND ADX ≥ 25.' },
-    'BUY SEEN':           { headline: 'Clean buy setup', body: 'Momentum, trend alignment, volume, and reward/risk all line up. The engine sees a textbook entry here — but always confirm with your own thesis before clicking buy.' },
+    'BUY SEEN':           { headline: 'Buy rule met', body: 'Momentum, trend alignment, volume, and reward/risk all line up. That describes the rule, not a measured result: see the alert track record.' },
     'ADD':                { headline: 'Add to existing position', body: 'You already own this and a fresh buy setup just triggered. Consider scaling into your position — but stay within your sizing rules.' },
     'BREAKOUT (CAUTION)': { headline: 'Breakout, but unconfirmed', body: 'Price crossed the 20-day ceiling, but either volume is light (<1.5× avg) or conviction is moderate. Wait 1–2 sessions to see if the breakout holds with rising volume.' },
-    'BREAKOUT (WEAK)':    { headline: 'Likely fakeout', body: 'Resistance was breached, but technicals AND volume are weak. High probability this is a bull trap — do not chase. Wait for momentum + volume to confirm.' },
+    'BREAKOUT (WEAK)':    { headline: 'Breakout without confirmation', body: 'Resistance was breached, but technicals AND volume are weak. How often this fails has not been shown; the alert track record scores the tag.' },
     'HOLD / WAIT':        { headline: 'No clean edge yet', body: 'Either signals are mixed or the reward/risk is below the 1.5× minimum. If you own it, hold; if you don\'t, wait for a better setup.' },
     'HOLD (OVERBOUGHT)':  { headline: 'Strong but stretched', body: 'Momentum is good, but RSI is above 70. Hold what you own; do NOT add fresh capital here — wait for RSI to cool below 65.' },
     'TRIM':               { headline: 'Book partial profits', body: 'You are up significantly and the stock is overbought. The engine suggests trimming part of your position to lock in gains, while leaving a runner.' },
@@ -73,8 +73,8 @@ function TradePlanModal({ stock, onClose }) {
   }
 
   const regimeNotes = {
-    'STRONG TREND': 'Price has aligned moving averages and is moving in a clear direction. Trend-following plays (continuation, pullback buys) work best here.',
-    'RANGE-BOUND':  'Price is oscillating between support and resistance with no directional bias. Buy near the floor, sell near the ceiling — do not chase breakouts that fail.',
+    'STRONG TREND': 'Price has aligned moving averages and is moving in a clear direction.',
+    'RANGE-BOUND':  'Price is oscillating between support and resistance with no directional bias.',
     'WILD SWINGS':  'Volatility is elevated — sharp single-day moves or wide ATR. Wider stops are needed; gap risk is real. Position sizing should be smaller than usual.',
   }
 
