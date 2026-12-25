@@ -99,8 +99,7 @@ for the ownership migration and account isolation.
 
 The root Dockerfile builds both the frontend and backend into one service.
 `railway.json` configures a single replica and the `/healthz` check. Follow
-[deployment setup](docs/deployment.md) to host both together or keep the existing
-Vercel frontend connected to the hosted backend.
+[deployment setup](docs/deployment.md) to host them.
 
 ### Setup & Run
 

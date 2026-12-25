@@ -37,74 +37,6 @@ Railway setup references: [Dockerfiles](https://docs.railway.com/builds/dockerfi
 [public networking](https://docs.railway.com/networking/public-networking), and
 [configuration](https://docs.railway.com/config-as-code/reference).
 
-## Keep the existing Vercel frontend
-
-The same Railway service can supply just the API to the Vercel frontend.
-
-1. Set the Railway service's `APP_ORIGIN` to
-   `https://kite-dashboard-wvou.vercel.app`.
-2. Copy `deploy/vercel.frontend.example.json` to `frontend/vercel.json` and replace
-   `https://YOUR-BACKEND-HOST` with the Railway service's public HTTPS origin.
-   Keep `/api/:path*` in the destination.
-3. Configure Vercel's Root Directory as `frontend`, Framework as Vite, Build
-   Command as `npm run build`, and Output Directory as `dist`. Redeploy.
-4. Verify `/api/profile` on the Vercel URL returns JSON `401` before login, rather
-   than `404` or HTML. Complete Kite login and confirm profile/holdings succeed.
-   Refresh a page such as `/portfolio/risk` to check frontend routing.
-
-The API proxy keeps requests and the HttpOnly session cookie on the frontend's
-origin. The template disables API caching and provides the SPA route fallback.
-See [Vercel rewrites](https://vercel.com/docs/routing/rewrites) and
-[Vite deployment](https://vercel.com/docs/frameworks/frontend/vite).
-
-## Vercel Services frontend routing
-
-The root `vercel.json` defines two services: the Vite frontend at `/` and the
-Express backend at `/api/*` (plus `/healthz`). The frontend has its own production
-build and SPA fallback, so the website and static assets are served separately
-from the backend. Do not deploy the repository root as a standalone Express app:
-Vercel's Express runtime does not serve `express.static()` assets.
-
-For this Services configuration, set the Vercel project's Root Directory to the
-repository root (`./`) and use the Services preset. Remove project-level build
-and output overrides that apply the backend's settings to the frontend. Do not
-include the automatically detected `web` container in addition to these services.
-Redeploy after the root configuration is present in the selected Git commit.
-
-Verify `/` and its referenced `/assets/*` JavaScript/CSS return `200`, and refresh
-a deep link such as `/portfolio/risk`. A failed `/api/profile` must not prevent
-Vercel from serving the frontend HTML and assets.
-
-This configuration fixes service selection and frontend routing; it does not
-complete the backend's migration to Vercel. Kite sessions still depend on
-in-memory state and long-lived per-user workers, and background timers need a
-scheduled execution model. Backend startup also requires `SUPABASE_URL` and
-`SUPABASE_SERVICE_KEY`. Store those only as backend environment variables, and
-set `APP_ORIGIN` to the production frontend origin. Browser automation needs a
-separately supported Chromium runtime; the backend install skips Puppeteer's
-large local Chromium download for the function deployment.
-
-Runtime errors must be diagnosed from Vercel Logs rather than inferred from the
-generic `FUNCTION_INVOCATION_FAILED` page. A reliable Kite login on an entirely
-Vercel-hosted deployment still requires the backend migration described above.
-The single Railway container remains the configuration tested with the current
-Kite session architecture.
-
-The signal-version metadata reader loads the installed indicator package's JSON
-with `readFileSync(require.resolve(...))`. Keep this as a file read: direct
-`require('technicalindicators/package.json')` imports trigger a `JSON_PARSE`
-failure in Vercel's backend bundler. On 2026-10-09, the exact failure was reproduced
-with Vercel CLI 63.1.0, and the complete frontend/backend Services build passed
-after this change in a clean checkout with synthetic environment settings. Ten
-gateway/worker/signal-audit tests passed; the indicator version and existing
-price-rule fingerprint were unchanged. The two metadata modules linted cleanly;
-`server.js` retained its existing 17 errors and one warning with no new lint
-diagnostics. This build check does not verify an authenticated cloud Kite session.
-
-References: [Services routing](https://vercel.com/docs/services/routing),
-[Express static assets](https://vercel.com/docs/frameworks/backend/express#serving-static-assets),
-and [Fluid compute lifecycle](https://vercel.com/kb/guide/vercel-services-fluid-compute).
-
 ## Local container check
 
 With Docker running, build from the repository root:
@@ -125,8 +57,7 @@ database settings. Checks confirmed frontend deep links and assets, `/healthz`
 status `200`, anonymous `/api/profile` JSON status `401`, the configured Chromium
 executable, and a private Kite authorization link from `/api/login`.
 
-Railway configuration matched its published schema; the Vercel template matched
-the published configuration fields. The container was not connected to the real
+Railway configuration matched its published schema. The container was not connected to the real
 database and no broker account was authorized in it. Authenticated cloud profile
 and holdings checks remain part of the deployment steps above. The build reported
 existing npm dependency advisories, which this deployment change does not resolve.
