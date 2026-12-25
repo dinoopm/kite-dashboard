@@ -1,4 +1,4 @@
-export type SeverityThresholds = Readonly<{
+type SeverityThresholds = Readonly<{
   vixNeutralMax: number; vixCautionMax: number; vixCrashAbove: number;
   rotationSessions: number; rotationBoundaryPp: number;
   highSessions: number; correctionPct: number; rapidSessions: number; rapidDropPct: number;
