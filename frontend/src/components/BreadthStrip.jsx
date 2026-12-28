@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import './BreadthStrip.css';
 import { fmtDate as fmtDisplayDate } from '../lib/formatDate';
 import { orderByCross, sessionCalendar, SESSION_CLOCK, FRESH_SESSIONS, PATH_SESSIONS, SLOPE_SESSIONS } from '../lib/ma50Cross';
 
@@ -219,7 +220,7 @@ function BreadthStrip({ breadth = null, ndxBreadth = null, rows, market = 'US' }
       {list.length === 0
         ? <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>none</div>
         : list.map(r => (
-          <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', fontSize: '0.75rem', padding: '0.12rem 0' }}>
+          <div key={r.id} className="breadth-row" style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', fontSize: '0.75rem', padding: '0.12rem 0.4rem', margin: '0 -0.4rem' }}>
             {nameLink(r)}
             {todayCell(r)}
           </div>
@@ -260,7 +261,7 @@ function BreadthStrip({ breadth = null, ndxBreadth = null, rows, market = 'US' }
                 <span style={{ ...caption, textAlign: 'right' }}>today</span>
               </div>
               {list.map(r => (
-                <div key={r.id} style={{ ...grid, fontSize: '0.75rem', padding: '0.12rem 0' }}>
+                <div key={r.id} className="breadth-row" style={{ ...grid, fontSize: '0.75rem', padding: '0.12rem 0.4rem', margin: '0 -0.4rem' }}>
                   {crossMarker(r.cross, sideColor)}
                   {nameLink(r)}
                   {crossWhen(r.cross, side)}

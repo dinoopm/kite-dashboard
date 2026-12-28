@@ -1,0 +1,12 @@
+/* Row hover for BreadthStrip's lists (50DMA columns, up/down today). A class
+   because an inline style cannot express :hover; every other style on these
+   rows stays inline in BreadthStrip.jsx. The rows carry a negative side margin
+   equal to their side padding, so the tint reaches a little past the text
+   without moving it or widening the grid. Same tint as the navbar's hover. */
+.breadth-row {
+  border-radius: 4px;
+  transition: background 0.12s;
+}
+.breadth-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
