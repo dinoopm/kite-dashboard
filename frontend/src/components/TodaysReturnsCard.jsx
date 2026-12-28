@@ -18,6 +18,10 @@ export default function TodaysReturnsCard({ holdings, positions, priv = (s) => s
   const r = todaysReturns(holdings, positions)
   const h = r.holdings
   const p = r.positions
+  // Kite's Positions page total, shown beside ours only when they differ, so
+  // the difference is visible where the numbers are rather than only in the
+  // tooltip. Half a rupee absorbs float noise in the sums.
+  const kiteDiffers = p && p.count > 0 && Math.abs(p.kitePnl - p.amount) >= 0.5
 
   const note = [
     `Holdings ${priv(signed(h.amount))}: today's change on the ${h.count} holding${h.count === 1 ? '' : 's'} still held (settled + T1).`,
@@ -29,6 +33,9 @@ export default function TodaysReturnsCard({ holdings, positions, priv = (s) => s
     if (p.remarks.length) {
       note.push(`Kite's m2m sums to ${priv(signed(p.kiteM2m))}; the other ${priv(signed(p.amount - p.kiteM2m))} re-marks holdings sold today. Kite prices such a sale against the last price, but the shares were held at yesterday's close, so they are marked from that close:`)
       for (const m of p.remarks) note.push(`  ${m.symbol} × ${m.quantity} sold: ${priv(signed(m.amount))}`)
+    }
+    if (kiteDiffers) {
+      note.push(`Kite's Positions page totals ${priv(signed(p.kitePnl))}: P&L since entry, with a holding sold today priced against the last price. Neither is what today made, so the two figures differ by ${priv(signed(p.amount - p.kitePnl))}.`)
     }
   } else {
     note.push('No positions today.')
@@ -59,6 +66,9 @@ export default function TodaysReturnsCard({ holdings, positions, priv = (s) => s
         {!p && <span style={{ ...part, color: '#fbbf24' }}>positions not loaded</span>}
         {p && p.count > 0 && (
           <span style={part}>Positions <span className={tone(p.amount)}>{priv(signed(p.amount))}</span></span>
+        )}
+        {kiteDiffers && (
+          <span style={part}>Kite shows <span className={tone(p.kitePnl)}>{priv(signed(p.kitePnl))}</span></span>
         )}
         {p && p.count === 0 && <span style={part}>no positions</span>}
       </div>

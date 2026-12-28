@@ -125,3 +125,26 @@ test('positions unavailable: the total is holdings alone and says so', () => {
   near(r.total, r.holdings.amount)
   assert.equal(todaysReturns([], []).pct, null, 'no base, no percentage')
 })
+
+// Kite's Positions page on 2026-12-28 (figures from the screenshot; AEGISLOG's
+// close the day before is illustrative). It showed Total P&L −815; the card
+// showed a different Positions figure and nothing on it said why.
+test('kitePnl is what Kite\'s Positions page totals, beside the card\'s own figure', () => {
+  const holdings = [{ tradingsymbol: 'AEGISLOG', exchange: 'NSE', quantity: 0, t1_quantity: 0, used_quantity: 30, last_price: 1534.7, close_price: 1500, day_change: 34.7 }]
+  const net = [
+    // Sold from holdings: m2m and pnl are 30 × (1514.80 sold − 1534.70 last).
+    { tradingsymbol: 'AEGISLOG', exchange: 'NSE', product: 'CNC', quantity: -30, overnight_quantity: 0, multiplier: 1, close_price: 1500, last_price: 1534.7, sell_price: 1514.8, pnl: -597, m2m: -597 },
+    // Bought today: 20 × (1857.10 − 1868).
+    { tradingsymbol: 'BHARATFORG', exchange: 'NSE', product: 'CNC', quantity: 20, overnight_quantity: 0, multiplier: 1, close_price: 1860, last_price: 1857.1, pnl: -218, m2m: -218 },
+  ]
+  const p = positionsDayPnl(net, holdings)
+  near(p.kitePnl, -815, 'Kite\'s Total P&L')
+  near(p.amount, 30 * (1514.8 - 1500) - 218, 'the sale against yesterday\'s close, plus the buy')
+  near(p.amount - p.kitePnl, 30 * (1534.7 - 1500), 'the gap is the move after the sale')
+  // On a position carried from yesterday Kite totals P&L since entry.
+  const fut = { tradingsymbol: 'NIFTYFUT', exchange: 'NFO', product: 'NRML', quantity: 75, overnight_quantity: 75, multiplier: 1, pnl: 9000, m2m: 1500 }
+  const f = positionsDayPnl([fut], [])
+  near(f.kitePnl, 9000)
+  near(f.amount, 1500)
+  near(positionsDayPnl([{ ...fut, pnl: undefined }], []).kitePnl, 1500, 'no pnl sent: m2m, the only figure there is')
+})

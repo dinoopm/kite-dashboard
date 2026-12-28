@@ -89,9 +89,15 @@ const EQUITY = new Set(['NSE', 'BSE'])
  * them to the last price and Kite's m2m would carry them from there, so no
  * re-mark is needed and none is made: the two cases cannot both apply.
  *
- * @returns {{ amount, kiteM2m, count, remarks: Array<{ symbol, quantity, amount, closeValue }>, soldOpenValue }}
+ * @returns {{ amount, kiteM2m, kitePnl, count, remarks: Array<{ symbol, quantity, amount, closeValue }>, soldOpenValue }}
  *   amount         what the card adds: kiteM2m plus every re-mark
  *   kiteM2m        Kite's own figure, Σ m2m over net rows
+ *   kitePnl        what Kite's Positions page totals ("Total P&L"), Σ pnl:
+ *                  the number the card is checked against. It differs from
+ *                  `amount` by the re-marks and, on a position carried from
+ *                  yesterday, by everything before today. On 2026-12-28 a
+ *                  holding sold today made the two disagree with no
+ *                  explanation on the card, only in its tooltip.
  *   soldOpenValue  re-marked shares at yesterday's close, for the % base
  */
 export function positionsDayPnl(positions, holdings) {
@@ -100,11 +106,12 @@ export function positionsDayPnl(positions, holdings) {
     const u = Number(h?.used_quantity) || 0
     if (u > 0 && h?.tradingsymbol) used.set(h.tradingsymbol, (used.get(h.tradingsymbol) || 0) + u)
   }
-  let kiteM2m = 0, count = 0, soldOpenValue = 0
+  let kiteM2m = 0, kitePnl = 0, count = 0, soldOpenValue = 0
   const remarks = []
   for (const p of Array.isArray(positions) ? positions : []) {
     const m2m = Number.isFinite(num(p?.m2m)) ? num(p.m2m) : (Number(p?.pnl) || 0)
     kiteM2m += m2m
+    kitePnl += Number.isFinite(num(p?.pnl)) ? num(p.pnl) : m2m
     count++
     const qty = Number(p?.quantity) || 0
     const close = Number(p?.close_price) || 0
@@ -119,7 +126,7 @@ export function positionsDayPnl(positions, holdings) {
     soldOpenValue += k * close * mult
   }
   const amount = kiteM2m + remarks.reduce((s, r) => s + r.amount, 0)
-  return { amount, kiteM2m, count, remarks, soldOpenValue }
+  return { amount, kiteM2m, kitePnl, count, remarks, soldOpenValue }
 }
 
 /**
