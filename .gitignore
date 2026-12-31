@@ -61,6 +61,10 @@ backend/data/health/
 # nse_bhavcopy (see signals/universeBaseline.js).
 backend/data/universe-baseline/
 
+# NSE's trading-holiday list for the holiday banner; re-fetched daily by the
+# gateway (see marketHolidays.js), so never backed up.
+backend/data/market-holidays/
+
 # Cache of NSE's public daily index-close files (see indexVolume.js); rebuilt
 # from the archive on demand, so never backed up or committed.
 backend/data/nse-index-eod/

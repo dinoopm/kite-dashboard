@@ -5584,6 +5584,18 @@ app.get('/api/data-health', async (req, res) => {
   }
 });
 
+// ─── Market holidays ─────────────────────────────────────────────────────────
+// What the app-wide holiday banner shows: NSE closed today, or at the next
+// session. Reads the list the gateway's daily jobs keep in
+// data/market-holidays/ (marketHolidays.js), so a page view never calls NSE.
+app.get('/api/market-holidays', (req, res) => {
+  try {
+    res.json(require('./marketHolidays').holidayStatus());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ─── System status ───────────────────────────────────────────────────────────
 // Jobs, scorecards, feeds, scrapers, running code and stray processes, each
 // ok / warn / fail / unknown. See backend/systemStatus.js. Cached briefly

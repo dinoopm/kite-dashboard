@@ -139,6 +139,11 @@ using *today's* surveillance list and revised feeds, so it flatters. Where it an
   pg_cron's run log, so an expired token goes red that evening). The gateway
   also fetches bhavcopy and the 52-week file itself (`runArchiveSync` in
   `dailyJobs.js`), so a snapshot never waits on GitHub while the laptop is awake.
+- NSE trading holidays exist in one place, `marketHolidays.js`: NSE's own list,
+  fetched daily by the gateway (`holidays` job) for the app-wide holiday
+  banner and nothing else. Never let a recorder, scorer or `dataHealth` read
+  it — they are built to work from what the data says, so a stale or wrong
+  list can cost a banner but never a recording.
 - A gap nobody can ever fix is declared in `ACKNOWLEDGED_GAPS` (`dataHealth.js`)
   with its cause, so the integrity banner stops nagging about it and stays
   credible for gaps that *are* actionable. Declaring one is a claim that the cause

@@ -41,6 +41,7 @@ import ExpiryStudy from './pages/marketData/ExpiryStudy'
 import TrackRecord from './pages/TrackRecord'
 import SystemStatus from './pages/SystemStatus'
 import SystemStatusBanner from './components/SystemStatusBanner'
+import MarketHolidayBanner from './components/MarketHolidayBanner'
 import EventsCalendar from './pages/marketData/EventsCalendar'
 import OilTracker from './pages/marketData/OilTracker'
 import Navbar from './components/Navbar'
@@ -286,6 +287,7 @@ function App() {
       <div style={{ maxWidth: '1600px', width: '95%', margin: '0 auto', padding: '2rem 1rem' }}>
         <Navbar onDisconnect={handleDisconnect} />
         <SystemStatusBanner />
+        <MarketHolidayBanner />
         {loginMsg && <p role="alert">{loginMsg}</p>}
         <Routes>
           <Route path="/" element={<Dashboard />} />

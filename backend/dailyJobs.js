@@ -465,7 +465,7 @@ function jobSummary(v) {
   if (!v || typeof v !== 'object') return null;
   if (v.skipped) return `skipped: ${v.skipped}`;
   const bits = [];
-  for (const k of ['saved', 'synced', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred', 'lastDispatch']) {
+  for (const k of ['saved', 'synced', 'through', 'proposed', 'snapDate', 'week', 'verdict', 'regime', 'sessionDate', 'deferred', 'lastDispatch']) {
     if (v[k] != null) bits.push(`${k} ${v[k]}`);
   }
   return bits.join(', ') || 'ran';
@@ -503,7 +503,7 @@ async function runDailyJobs({ force = false, privateOnly = false } = {}) {
 }
 
 async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
-  const out = { ranAt: new Date().toISOString(), fiiDii: null, archives: null, dispatch: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
+  const out = { ranAt: new Date().toISOString(), fiiDii: null, archives: null, dispatch: null, holidays: null, picks: null, emissions: null, universeBaseline: null, trades: null, stops: null, macro: null, usPicks: null, riskRegime: null, rrgRotation: null };
 
   // Trades first, and on EVERY tick rather than once a day. Kite exposes only
   // the CURRENT day's fills, so a day this does not run is a day whose trades
@@ -554,6 +554,17 @@ async function runDailyJobsInner({ force = false, privateOnly = false } = {}) {
   } catch (err) {
     out.dispatch = { error: err.message };
     console.warn('[daily] Market Data Sync dispatch check:', err.message);
+  }
+
+  // NSE's trading-holiday list, for the holiday banner only: no recorder reads
+  // it. At most one request every 20 h; a failed refresh keeps the stored list
+  // for a week before this goes red. See marketHolidays.js.
+  try {
+    out.holidays = await require('./marketHolidays').runHolidaySync();
+    if (out.holidays.synced) console.log(`[daily] NSE holidays: ${out.holidays.synced} listed, through ${out.holidays.through}`);
+  } catch (err) {
+    out.holidays = { error: err.message };
+    console.warn('[daily] NSE holiday list:', err.message);
   }
 
   try {
