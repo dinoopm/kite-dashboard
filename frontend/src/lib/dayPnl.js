@@ -30,8 +30,8 @@
 //     P&L since entry, which is not today's return. The `net` view is used: the
 //     same contract also appears in `day`, and the two must never be summed.
 
-/** Quantity held, settled plus T1 — what the holdings table and card count. */
-const heldQty = (h) => (Number(h?.quantity) || 0) + (Number(h?.t1_quantity) || 0)
+// Quantity held, settled plus T1: what the holdings table and every total count.
+import { heldQty } from './holdingsTotals.js'
 
 const num = (v) => (v === undefined || v === null || v === '' ? NaN : Number(v))
 

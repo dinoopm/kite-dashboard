@@ -9,6 +9,7 @@ import IndiaMoneyFlowPanel from '../components/IndiaMoneyFlowPanel'
 import EyeIcon from '../components/EyeIcon'
 import TradingDayStrip from '../components/TradingDayStrip'
 import useTradingDayHistory from '../hooks/useTradingDayHistory'
+import { holdingsTotals } from '../lib/holdingsTotals'
 
 function Dashboard() {
   const navigate = useNavigate();
@@ -159,15 +160,16 @@ function Dashboard() {
     </div>
   );
 
-  // Aggregating Stocks
-  // Use h.quantity (Kite's canonical held qty). t1_quantity + realised_quantity can be 0
-  // for stocks in certain settlement states (e.g. ZENTEC: qty=117 but both sub-fields=0),
-  // causing them to be silently excluded from Invested/Value totals.
+  // Aggregating Stocks: settled + T1 shares, the same sum the Portfolio page
+  // uses (lib/holdingsTotals.js says why; counting `quantity` alone left
+  // shares bought in the last session out of these totals).
+  const pctText = (t) => (t.plPct == null ? 0 : t.plPct.toFixed(2));
   const stocks = Array.isArray(data.holdings) ? data.holdings : [];
-  const totalStockInv = stocks.reduce((sum, h) => sum + (h.average_price * (h.quantity || 0)), 0);
-  const totalStockVal = stocks.reduce((sum, h) => sum + (h.last_price * (h.quantity || 0)), 0);
-  const stockPl = stocks.reduce((sum, h) => sum + (h.pnl !== undefined ? h.pnl : ((h.last_price - h.average_price) * (h.quantity || 0))), 0);
-  const stockPlPct = totalStockInv ? ((stockPl / totalStockInv) * 100).toFixed(2) : 0;
+  const stockTotals = holdingsTotals(stocks);
+  const totalStockInv = stockTotals.invested;
+  const totalStockVal = stockTotals.value;
+  const stockPl = stockTotals.pl;
+  const stockPlPct = pctText(stockTotals);
 
   // Calculate Top Movers
   let topWinners = [];
@@ -185,10 +187,11 @@ function Dashboard() {
 
   // Aggregating MFs
   const mfs = Array.isArray(data.mfHoldings) ? data.mfHoldings : [];
-  const totalMfInv = mfs.reduce((sum, m) => sum + (m.average_price * m.quantity), 0);
-  const totalMfVal = mfs.reduce((sum, m) => sum + (m.last_price * m.quantity), 0);
-  const mfPl = totalMfVal - totalMfInv;
-  const mfPlPct = totalMfInv ? ((mfPl / totalMfInv) * 100).toFixed(2) : 0;
+  const mfTotals = holdingsTotals(mfs);
+  const totalMfInv = mfTotals.invested;
+  const totalMfVal = mfTotals.value;
+  const mfPl = mfTotals.pl;
+  const mfPlPct = pctText(mfTotals);
 
   // Overall Total
   const totalInv = totalStockInv + totalMfInv;

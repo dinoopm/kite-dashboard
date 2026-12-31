@@ -7,6 +7,7 @@ import SignalScore from '../components/SignalScore'
 import { holdingPnl, splitGainsLosses } from '../lib/holdingsPnl'
 import { netPositions } from '../lib/dayPnl'
 import TodaysReturnsCard from '../components/TodaysReturnsCard'
+import { heldQty, holdingsTotals } from '../lib/holdingsTotals'
 
 // X-Ray badge palette — same tones the analytics panels use.
 const XRAY_TONES = {
@@ -159,20 +160,12 @@ function Portfolio() {
   if (loading) return <div className="loader"></div>
   if (error) return <div className="dashboard-layout"><div className="glass-panel"><p className="negative">{error}</p><button onClick={() => fetchData()} style={{padding: '0.5rem 1rem', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', marginTop: '1rem'}}>Retry</button></div></div>
 
-  const getTotalInvestment = () => {
-    if (!holdings || !Array.isArray(holdings)) return 0;
-    return holdings.reduce((sum, h) => sum + (h.average_price * ((h.quantity || 0) + (h.t1_quantity || 0))), 0);
-  };
-
-  const getCurrentValue = () => {
-    if (!holdings || !Array.isArray(holdings)) return 0;
-    return holdings.reduce((sum, h) => sum + (h.last_price * ((h.quantity || 0) + (h.t1_quantity || 0))), 0);
-  };
-
-  const totalInv = getTotalInvestment();
-  const currentVal = getCurrentValue();
-  const pl = currentVal - totalInv;
-  const plPercentage = totalInv ? ((pl / totalInv) * 100).toFixed(2) : 0;
+  // The same totals the Dashboard's Net Portfolio shows (lib/holdingsTotals.js).
+  const totals = holdingsTotals(holdings);
+  const totalInv = totals.invested;
+  const currentVal = totals.value;
+  const pl = totals.pl;
+  const plPercentage = totals.plPct == null ? 0 : totals.plPct.toFixed(2);
 
   const xrayBySymbol = {};
   for (const r of xray?.holdings || []) xrayBySymbol[r.symbol] = r;
@@ -212,7 +205,7 @@ function Portfolio() {
       return up != null && up >= minUpsideNum;
     })
     .map(item => {
-      const q = (item.quantity || 0) + (item.t1_quantity || 0);
+      const q = heldQty(item);
       const currentValue = q * item.last_price;
       const investment = q * item.average_price;
       const itemPL = holdingPnl(item); // the same figure the Gain · Loss card sums
@@ -262,7 +255,7 @@ function Portfolio() {
         return searchStr.includes(searchTerm.toLowerCase());
       })
       .map(item => {
-        const q = (item.quantity || 0) + (item.t1_quantity || 0);
+        const q = heldQty(item);
         const currentValue = q * item.last_price;
         const investment = q * item.average_price;
         const itemPL = currentValue - investment;
