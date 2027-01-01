@@ -1,5 +1,8 @@
 // Run once: node migrate_sector_constituents.js
 // Creates sector_constituents table and seeds all 19 NIFTY sectors
+// The lists below are a 2026 copy and go stale at every NSE reconstitution
+// (end of March and September). After running this, run
+// `node refresh_sector_constituents.js --apply` to bring the table current.
 require('dotenv').config({ path: '../.env' });
 const { createClient } = require('@supabase/supabase-js');
 

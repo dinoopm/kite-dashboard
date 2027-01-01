@@ -1,6 +1,9 @@
 // Run once: node add_capital_goods_sector.js
 // Adds the NSE:NIFTY CAPITAL GOODS sector to sector_constituents.
 // Idempotent: clears any existing rows for this sector_key, then re-inserts.
+// The lists below are a 2026 copy and go stale at every NSE reconstitution
+// (end of March and September). After running this, run
+// `node refresh_sector_constituents.js --apply` to bring the table current.
 require('dotenv').config({ path: '../.env' });
 const { createClient } = require('@supabase/supabase-js');
 

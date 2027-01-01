@@ -10,6 +10,8 @@
 // fetched 2026-11-30: 77 stocks as published that day, demerged listings
 // (TMCV/TMPV, VAML/VEDL) included. NSE rebalances semi-annually — re-fetch and
 // re-run after March and September, or the Stocks tab drifts from the index.
+// Superseded for refreshing by refresh_sector_constituents.js, which fetches
+// the current list itself: re-running this restores the 2026-11-30 copy.
 require('dotenv').config({ path: '../.env' });
 const { createClient } = require('@supabase/supabase-js');
 
